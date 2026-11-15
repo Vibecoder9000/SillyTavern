@@ -1,4 +1,4 @@
-import { characters, this_chid, saveCharacterDebounced, charUpdatePrimaryWorld, generateRawData, extractMessageFromData, cleanUpMessage, eventSource, event_types, messageFormatting, getRequestHeaders, main_api, getThumbnailUrl, default_avatar, unshallowCharacter, getMaxPromptTokens, getMaxContextTokens } from '../script.js';
+import { characters, this_chid, saveCharacterDebounced, charUpdatePrimaryWorld, generateRawData, extractMessageFromData, cleanUpMessage, eventSource, event_types, messageFormatting, getRequestHeaders, main_api, getThumbnailUrl, default_avatar, unshallowCharacter, renameCharacter, getMaxPromptTokens, getMaxContextTokens } from '../script.js';
 import { isImageInliningSupported, Message, oai_settings } from './openai.js';
 import { POPUP_RESULT, POPUP_TYPE, Popup } from './popup.js';
 import { parseReasoningStream } from './reasoning.js';
@@ -3617,21 +3617,28 @@ async function setAvatarFromAttachment(parameters, signal) {
     toastr.success('Avatar updated from editor attachment.', 'Character Designer');
     return 'Avatar updated.';
 }
-async function setCharacterName(parameters, signal) {
+async function setCharacterName(parameters) {
     const name = typeof parameters.name === 'string' ? parameters.name.trim() : '';
     if (!name || name === '.') throw new Error('name must be a non-empty string.');
     const character = currentCharacter();
     if (!character?.avatar) throw new Error('No character is open in the editor.');
     if (character.name === name) return `Name is already ${name}.`;
-    const response = await fetch('/api/characters/edit-attribute', {
-        method: 'POST', headers: getRequestHeaders(), signal,
-        body: JSON.stringify({ avatar_url: character.avatar, ch_name: name, field: 'name', value: name }),
-    });
-    if (!response.ok) throw new Error(await response.text() || 'Could not save the character name.');
-    character.name = name;
-    if (character.data) character.data.name = name;
-    if (editorOwnsCharacterForm()) $('#character_name_pole').value = name;
-    $('#cc-editor-name').textContent = name;
+    if (selectedCharacter()?.avatar !== character.avatar) throw new Error('Select this character before renaming it.');
+    // The server moves the avatar file, chats and this avatar-keyed workspace, so
+    // flush the workspace first and follow the new avatar key in place. That keeps
+    // the live conversation instead of reloading it from disk mid-response.
+    cancelDebounce(persist);
+    persistWorkspace();
+    await workspaceSavePromise;
+    const oldAvatar = character.avatar;
+    const follow = (from, to) => { if (from === oldAvatar && workspaceAvatarUrl === from) workspaceAvatarUrl = to; };
+    eventSource.on(event_types.CHARACTER_RENAMED, follow);
+    try {
+        if (!await renameCharacter(name, { silent: true, renameChats: true })) throw new Error('The character could not be renamed.');
+    } finally {
+        eventSource.removeListener(event_types.CHARACTER_RENAMED, follow);
+    }
+    $('#cc-editor-name').textContent = currentCharacter()?.name || name;
     return `Name set to ${name}.`;
 }
 function registerCharacterDesignerTools() {
