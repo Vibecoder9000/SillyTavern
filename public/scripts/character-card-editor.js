@@ -75,6 +75,7 @@ const CHARACTER_DESIGNER_TOOL_SPECS = [
     { name: 'delete_lorebook_entry', kind: 'lore', description: 'Delete exactly one Character Book entry identified by its stable entry ID.', properties: { entry_id: toolString('Stable entry ID from read_lorebook.') }, required: ['entry_id'] },
     { name: 'random_keywords', kind: 'context', action: selectRandomKeywords, description: 'Select cryptographically random keywords. The result contains only space-separated selected entries.', properties: { count: { type: 'integer', minimum: 1, maximum: 100, description: 'Integer from 1 through 100.' } }, required: ['count'] },
     { name: 'set_avatar_from_attachment', kind: 'context', action: setAvatarFromAttachment, description: 'Set the current character avatar from a supported image attachment in this editor conversation.', properties: { message_id: toolString('Stable editor message ID.'), attachment_id: toolString('Stable editor attachment ID.') }, required: ['message_id', 'attachment_id'] },
+    { name: 'set_name', kind: 'context', action: setCharacterName, description: 'Set the current character display name.', properties: { name: toolString('The new non-empty character name.') }, required: ['name'] },
 ];
 const characterDesignerToolByName = new Map(CHARACTER_DESIGNER_TOOL_SPECS.map(tool => [tool.name, tool]));
 const toolCallsOfKind = (calls, kind) => calls.filter(call => characterDesignerToolByName.get(call.name)?.kind === kind);
@@ -1629,6 +1630,7 @@ function toolCallActionText(call) {
     if (!name) return '';
     if (name === 'random_keywords') return 'Selected random keywords';
     if (name === 'set_avatar_from_attachment') return 'Set the avatar';
+    if (name === 'set_name') return 'Set the name';
     const args = call?.args || call?.tool_call?.args || {};
     const rawLabel = String(args.field || '').trim();
     const label = name.includes('lorebook') ? 'Character Book' : resolveToolField(rawLabel)?.label || rawLabel || 'an unknown section';
@@ -2892,12 +2894,12 @@ function contextToolResultReadouts(message) {
                 target: node.querySelector('target')?.textContent || '',
                 output: node.querySelector('output')?.textContent || '',
                 error: node.querySelector('error')?.textContent || '',
-            })).filter(result => ['random_keywords', 'set_avatar_from_attachment'].includes(result.tool));
+            })).filter(result => ['random_keywords', 'set_avatar_from_attachment', 'set_name'].includes(result.tool));
         }
     }
     return results
         .filter(result => result && ['success', 'error'].includes(result.status))
-        .map(result => ({ status: result.status, text: contextToolResultText(result) }));
+        .map(result => ({ status: result.status, text: contextToolResultText(result), image: result.status === 'success' && typeof result.image === 'string' ? result.image : '' }));
 }
 function isUnchangedReadFailure(error) {
     const detail = error?.detail || error?.message || '';
@@ -2939,7 +2941,7 @@ function toolResultBubbleHtml(message) {
     const readoutsHtml = readouts.map(readout => `<div class="cc-tool-result-content">${escapeHtml(readout)}</div>`).join('');
     const contextHtml = contextReadouts.map(result => result.status === 'error'
         ? `<div class="cc-tool-error-text">${escapeHtml(result.text)}</div>`
-        : `<div class="cc-tool-result-content">${escapeHtml(result.text)}</div>`).join('');
+        : `<div class="cc-tool-result-content">${escapeHtml(result.text)}${result.image ? `<img class="cc-tool-result-image" src="${escapeHtml(result.image)}" alt="Avatar" style="display:block;max-width:200px;max-height:200px;margin-top:6px;border-radius:6px;">` : ''}</div>`).join('');
     const errorsHtml = errors.map(failedEditHtml).join('');
     return `<article class="cc-message cc-message-has-edit cc-tool-result-message${message.outOfContext ? ' cc-out-of-context' : ''}" data-tool-result-for="${escapeHtml(message.id)}"><button class="cc-tool-result-edit cc-message-edit menu_button" type="button" title="Edit"><i class="fa-solid fa-pencil"></i></button><div class="cc-tool-result-readout">${summaryHtml}${readoutsHtml}${contextHtml}${errorsHtml}</div></article>`;
 }
@@ -3614,6 +3616,23 @@ async function setAvatarFromAttachment(parameters, signal) {
     saveEditorCharacterDebounced();
     toastr.success('Avatar updated from editor attachment.', 'Character Designer');
     return 'Avatar updated.';
+}
+async function setCharacterName(parameters, signal) {
+    const name = typeof parameters.name === 'string' ? parameters.name.trim() : '';
+    if (!name || name === '.') throw new Error('name must be a non-empty string.');
+    const character = currentCharacter();
+    if (!character?.avatar) throw new Error('No character is open in the editor.');
+    if (character.name === name) return `Name is already ${name}.`;
+    const response = await fetch('/api/characters/edit-attribute', {
+        method: 'POST', headers: getRequestHeaders(), signal,
+        body: JSON.stringify({ avatar_url: character.avatar, ch_name: name, field: 'name', value: name }),
+    });
+    if (!response.ok) throw new Error(await response.text() || 'Could not save the character name.');
+    character.name = name;
+    if (character.data) character.data.name = name;
+    if (editorOwnsCharacterForm()) $('#character_name_pole').value = name;
+    $('#cc-editor-name').textContent = name;
+    return `Name set to ${name}.`;
 }
 function registerCharacterDesignerTools() {
     if (ToolManager.getXmlScopeDefinitions(CHARACTER_DESIGNER_XML_SCOPE).length) return;
@@ -4505,10 +4524,12 @@ async function generateAssistant(conversation, retriesRemaining = MAX_TOOL_RETRI
         const parsedLore = parseLorebookTools(toolCalls, modelVisibleLorebook(generationBook, generationLoreIds), generationLoreIds);
         const contextToolResults = contextCalls.map(call => {
             const result = invocationResults.get(call);
-            const target = call.name === 'random_keywords' ? 'Keyword selection' : 'Avatar';
-            return result instanceof Error
-                ? { tool: call.name, status: 'error', target, error: result.message }
-                : { tool: call.name, status: 'success', target, output: String(result) };
+            const target = call.name === 'random_keywords' ? 'Keyword selection' : call.name === 'set_name' ? 'Name' : 'Avatar';
+            if (result instanceof Error) return { tool: call.name, status: 'error', target, error: result.message };
+            const image = call.name === 'set_avatar_from_attachment'
+                ? normalizeImageAttachments(getConversationMessage(call.args?.message_id)?.attachments).find(item => item.id === call.args?.attachment_id)?.url || ''
+                : '';
+            return { tool: call.name, status: 'success', target, output: String(result), ...(image ? { image } : {}) };
         });
         const contextResults = contextToolResults.map(result => result.status === 'error'
             ? `<result>\n<tool>${result.tool}</tool>\n<status>error</status>\n<target>${result.target}</target>\n<error>${xmlText(result.error)}</error>\n<instruction>This call was not applied; no mutation occurred.</instruction>\n</result>`

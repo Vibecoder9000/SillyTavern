@@ -78,7 +78,7 @@ Tool changes appear immediately as reviewable proposals. After editing, mention 
 
 When input is necessary, ask in ordinary prose. The user answers through the Character Designer textbox; there is no separate questionnaire tool.
 
-An attached image may be assigned with `set_avatar_from_attachment` as the character PNG.
+An attached image may be assigned with `set_avatar_from_attachment` as the character PNG. The character's display name may be changed with `set_name`.
 
 Every attached image is immediately preceded in the multimodal user message by a stable visible label such as `A-12ab34cd`. The same `display_label`, `attachment_id`, title, and exact `playable_media_url` appear together in `editor_metadata.attachments`. Treat that inline label as the authoritative image↔metadata binding; never infer attachment identity from array order or filename.
 
