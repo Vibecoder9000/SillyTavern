@@ -1982,6 +1982,34 @@ function rewriteSandboxMediaAttribute(node, attributeName) {
     node.setAttribute(attributeName, sandboxUrl);
 }
 
+/**
+ * Rewrites relative file links (e.g. <a href="out/video.mp4" download>) to the sandbox
+ * download endpoint, otherwise the browser resolves them against the server root and 404s.
+ * Only paths whose last segment has a file extension are treated as sandbox files.
+ * @param {Element} node Anchor element
+ */
+function rewriteSandboxLinkHref(node) {
+    const filePath = toSandboxFilePath(node.getAttribute('href'));
+    if (!filePath) {
+        return;
+    }
+
+    const fileName = filePath.split('/').pop() || '';
+    if (!/\.[a-z0-9]+$/i.test(fileName)) {
+        return;
+    }
+
+    let sandboxUrl = buildSandboxDownloadUrl(filePath, getCurrentSandboxWorkspace(), getCurrentSandboxCharacterName());
+    if (node.hasAttribute('download')) {
+        sandboxUrl += '&download=1';
+        if (!node.getAttribute('download')) {
+            node.setAttribute('download', fileName);
+        }
+    }
+
+    node.setAttribute('href', sandboxUrl);
+}
+
 export function addDOMPurifyHooks() {
     // Allow target="_blank" in links
     DOMPurify.addHook('afterSanitizeAttributes', function (node) {
@@ -1991,6 +2019,11 @@ export function addDOMPurifyHooks() {
         }
 
         if (!(node instanceof Element)) {
+            return;
+        }
+
+        if (node.tagName === 'A') {
+            rewriteSandboxLinkHref(node);
             return;
         }
 
