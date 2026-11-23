@@ -2272,6 +2272,50 @@ export function initChatUtilities() {
         }
     });
 
+    // Download links inside messages (<a download>, video download buttons). Letting the browser handle
+    // these hands the URL to its download manager, which may not carry the session cookie / basic auth
+    // (Firefox Android), so the download fails with 401. Fetch in-page and save a blob instead.
+    $(document).on('click', '.mes_text a[download]', async function (e) {
+        const href = this.getAttribute('href');
+        if (!href || /^(blob|data):/i.test(href)) {
+            return;
+        }
+        let url;
+        try {
+            url = new URL(href, window.location.href);
+        } catch {
+            return;
+        }
+        if (url.origin !== window.location.origin) {
+            return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        const fileName = this.getAttribute('download')
+            || url.searchParams.get('file')?.split('/').pop()
+            || decodeURIComponent(url.pathname.split('/').pop() || '')
+            || 'download';
+        try {
+            const response = await fetch(url, { credentials: 'same-origin' });
+            if (!response.ok) {
+                toastr.error(`Download failed (${response.status})`);
+                return;
+            }
+            const blob = await response.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = blobUrl;
+            a.download = fileName;
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+        } catch (error) {
+            console.error('Error downloading file:', error);
+            toastr.error('Could not download the file.');
+        }
+    });
+
     $(document).on('click', '.mes_hide', async function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));

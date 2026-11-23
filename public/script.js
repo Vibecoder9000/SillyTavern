@@ -5953,7 +5953,36 @@ export function appendMediaToMessage(mes, messageElement, scrollBehavior = SCROL
     });
 }
 
+/**
+ * Adds a download link under each <video> in message HTML. Native video download goes through the
+ * browser's download manager, which (notably on Firefox Android) doesn't send the session/basic-auth
+ * credentials and fails with 401. The link is handled by the `a[download]` click handler in chats.js,
+ * which downloads via an authenticated fetch instead.
+ * @param {HTMLElement|JQuery<HTMLElement>} messageElement
+ */
+function addDownloadToVideos(messageElement) {
+    const videos = $(messageElement).find('.mes_text video');
+    for (const video of videos.toArray()) {
+        if (video.nextElementSibling?.classList.contains('mes_media_download')) {
+            continue;
+        }
+        const src = video.getAttribute('src') || video.querySelector('source[src]')?.getAttribute('src');
+        if (!src || /^(blob|data):/i.test(src)) {
+            continue;
+        }
+        const link = document.createElement('a');
+        link.classList.add('mes_media_download', 'interactable');
+        link.href = src;
+        link.setAttribute('download', '');
+        link.title = 'Download video';
+        link.style.cssText = 'display:inline-block;margin:4px 2px;font-size:0.85em;opacity:0.8;cursor:pointer;';
+        link.innerHTML = '<i class="fa-solid fa-download"></i> Download';
+        video.insertAdjacentElement('afterend', link);
+    }
+}
+
 export function addCopyToCodeBlocks(messageElement) {
+    addDownloadToVideos(messageElement);
     const codeBlocks = $(messageElement).find('pre code');
     for (let i = 0; i < codeBlocks.length; i++) {
         const block = codeBlocks.get(i);
