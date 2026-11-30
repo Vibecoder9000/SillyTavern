@@ -1,6 +1,7 @@
 /* eslint-disable dot-notation */
 import { createHmac } from 'node:crypto';
 import process from 'node:process';
+import { pipeline } from 'node:stream';
 import util from 'node:util';
 import express from 'express';
 import fetch from 'node-fetch';
@@ -76,6 +77,8 @@ import {
 import { sendOpenAIResponsesChatCompletion } from './openai-responses/index.js';
 import { getCookieSecret } from '../../users.js';
 import { fetchGoogleModels, GoogleModelsHttpError } from './google-models.js';
+import { calculateGoogleCost } from './google-pricing.js';
+import { createGoogleStreamTransform } from './google-stream.js';
 
 const API_OPENAI = 'https://api.openai.com/v1';
 const API_CLAUDE = 'https://api.anthropic.com/v1';
@@ -735,10 +738,45 @@ async function sendMakerSuiteRequest(request, response) {
             signal: controller.signal,
         });
 
+        // List prices only apply to direct AI Studio requests
+        const getCost = (data) => useVertexAi || request.body.reverse_proxy ? undefined : calculateGoogleCost(model, data);
+        const logResponse = (data, cost) => {
+            console.debug(`${apiName} response:`, util.inspect(data, { depth: 5, colors: true }));
+            if (cost !== undefined) {
+                console.debug(`${apiName} estimated cost: $${cost.toFixed(6)}`);
+            }
+        };
+
         if (stream) {
             try {
+                if (!generateResponse.ok || !generateResponse.body) {
+                    return await forwardFetchResponse(generateResponse, response);
+                }
+
+                const transform = createGoogleStreamTransform((data, parseErrors) => {
+                    if (parseErrors > 0) {
+                        console.warn(`${apiName} streaming response contained ${parseErrors} invalid events.`);
+                    }
+                    if (!data) {
+                        console.warn(`${apiName} streaming response contained no reconstructable events.`);
+                        return undefined;
+                    }
+                    const cost = getCost(data);
+                    logResponse(data, cost);
+                    return cost;
+                });
+                pipeline(generateResponse.body, transform, (error) => {
+                    if (error) {
+                        if (!controller.signal.aborted) {
+                            console.error(`${apiName} streaming response failed:`, error);
+                        }
+                        response.end();
+                    }
+                });
+
                 // Pipe remote SSE stream to Express response
-                await forwardFetchResponse(generateResponse, response);
+                const { status, statusText, ok } = generateResponse;
+                await forwardFetchResponse(/** @type {any} */ ({ status, statusText, ok, body: transform }), response);
             } catch (error) {
                 console.error('Error forwarding streaming response:', error);
                 if (!response.headersSent) {
@@ -769,7 +807,8 @@ async function sendMakerSuiteRequest(request, response) {
             const responseContent = candidates[0].content ?? candidates[0].output;
             const functionCall = (candidates?.[0]?.content?.parts ?? []).some(part => part.functionCall);
             const inlineData = (candidates?.[0]?.content?.parts ?? []).some(part => part.inlineData);
-            console.debug(`${apiName} response:`, util.inspect(generateResponseJson, { depth: 5, colors: true }));
+            const cost = getCost(generateResponseJson);
+            logResponse(generateResponseJson, cost);
 
             const responseText = typeof responseContent === 'string' ? responseContent : responseContent?.parts?.filter(part => !part.thought)?.map(part => part.text)?.join('\n\n');
             if (!responseText && !functionCall && !inlineData) {
@@ -779,7 +818,7 @@ async function sendMakerSuiteRequest(request, response) {
             }
 
             // Wrap it back to OAI format (responseContent includes thought signatures in parts array)
-            const reply = { choices: [{ 'message': { 'content': responseText } }], responseContent };
+            const reply = { choices: [{ 'message': { 'content': responseText } }], responseContent, cost };
             return response.send(reply);
         }
     } catch (error) {
