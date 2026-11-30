@@ -74,7 +74,7 @@ const CHARACTER_DESIGNER_TOOL_SPECS = [
     { name: 'edit_lorebook_entry', kind: 'lore', description: 'Create an entry when entry_id is omitted, or update its structured name, keys, or constant flag. Content is also accepted for creation or whole-body replacement, though rewrite_card_field is the semantically uniform text-field tool. Advanced properties are preserved.', properties: { entry_id: toolString('Stable entry ID from read_lorebook.'), name: toolString('Entry name.'), content: toolString('Complete entry content.'), keys: { type: 'array', description: 'Non-empty trigger strings.', items: { type: 'string' } }, constant: { type: 'boolean', description: 'Whether the entry is always active.' } } },
     { name: 'delete_lorebook_entry', kind: 'lore', description: 'Delete exactly one Character Book entry identified by its stable entry ID.', properties: { entry_id: toolString('Stable entry ID from read_lorebook.') }, required: ['entry_id'] },
     { name: 'random_keywords', kind: 'context', action: selectRandomKeywords, description: 'Select cryptographically random keywords. The result contains only space-separated selected entries.', properties: { count: { type: 'integer', minimum: 1, maximum: 100, description: 'Integer from 1 through 100.' } }, required: ['count'] },
-    { name: 'set_avatar_from_attachment', kind: 'context', action: setAvatarFromAttachment, description: 'Set the current character avatar from a supported image attachment in this editor conversation.', properties: { message_id: toolString('Stable editor message ID.'), attachment_id: toolString('Stable editor attachment ID.') }, required: ['message_id', 'attachment_id'] },
+    { name: 'set_avatar_from_attachment', kind: 'context', action: setAvatarFromAttachment, description: 'Set the current character avatar from a supported image attachment in this editor conversation.', properties: { image_id: toolString('Image id shown next to the image, like img-1.') }, required: ['image_id'] },
     { name: 'set_name', kind: 'context', action: setCharacterName, description: 'Set the current character display name.', properties: { name: toolString('The new non-empty character name.') }, required: ['name'] },
 ];
 const characterDesignerToolByName = new Map(CHARACTER_DESIGNER_TOOL_SPECS.map(tool => [tool.name, tool]));
@@ -408,7 +408,20 @@ function attachmentFingerprint(attachment) {
 }
 function attachmentDisplayLabel(attachment) {
     const stableId = String(attachment?.id || attachmentFingerprint(attachment));
-    return `A-${getStringHash(stableId).toString(36).slice(0, 8)}`;
+    if (/^img-\d+$/.test(stableId)) return stableId;
+    return `A-${getStringHash(stableId).toString(36).slice(0, 8)}`; // legacy attachments saved with uuid ids
+}
+function nextImageId() {
+    const all = [...(state?.draftAttachments || []), ...(state?.conversations || []).flatMap(conversation => conversation.messages.flatMap(message => message.attachments || []))];
+    const max = all.reduce((highest, attachment) => Math.max(highest, Number(/^img-(\d+)$/.exec(String(attachment?.id))?.[1]) || 0), 0);
+    return `img-${max + 1}`;
+}
+function findImageAttachment(label) {
+    for (const message of activeConversation()?.messages || []) {
+        const found = normalizeImageAttachments(message.attachments).find(item => attachmentDisplayLabel(item) === label);
+        if (found) return found;
+    }
+    return null;
 }
 function imageAttachmentsHtml(attachments, { editable = false } = {}) {
     const items = normalizeImageAttachments(attachments);
@@ -418,8 +431,8 @@ function imageAttachmentsHtml(attachments, { editable = false } = {}) {
         return `
         <figure class="cc-image-attachment" data-attachment-index="${index}">
             <div class="cc-image-attachment-thumb">
-                <img src="${escapeHtml(attachment.url)}" alt="Attachment ${escapeHtml(label)}" title="${escapeHtml(`${label} — ${attachment.title}`)}">
-                <span class="cc-image-attachment-index" title="This same stable label identifies the image to the Character Designer model.">${label}</span>
+                <img src="${escapeHtml(attachment.url)}" alt="Attachment ${escapeHtml(label)}" title="${escapeHtml(label)}">
+                <span class="cc-image-attachment-index" title="This same stable label identifies the image to the Character Designer model.">${label.replace(/^img-/, '')}</span>
             </div>
             ${editable ? `<button class="cc-image-attachment-delete menu_button" type="button" title="Remove ${escapeHtml(attachment.title)}" aria-label="Remove ${escapeHtml(attachment.title)}"><i class="fa-solid fa-xmark"></i></button>` : ''}
         </figure>`;
@@ -478,7 +491,7 @@ async function uploadImageAttachments(files, messageId = null) {
             const extension = getFileExtension(file);
             const prefix = `${Date.now()}_${getStringHash(file.name)}_${uploaded.length}`;
             const url = await saveBase64AsFile(base64, uploadOwner, prefix, extension);
-            uploaded.push({ id: uuidv4(), url, title: file.name, size: file.size, lastModified: file.lastModified });
+            uploaded.push({ id: nextImageId(), url, title: file.name, size: file.size, lastModified: file.lastModified });
         }
         if (state !== workspace) return;
         const liveTarget = messageId ? getConversationMessage(messageId) : null;
@@ -509,7 +522,7 @@ async function promptContentWithImages(message, text) {
         const label = attachmentDisplayLabel(attachment);
         prepared.ensureContentIsArray().push({
             type: 'text',
-            text: `\n\n[Attachment ${label}; the next image is this exact attachment. Match ${label} to editor_metadata.attachments.display_label.]`,
+            text: `\n\n[${label}]`,
         });
         await prepared.addImage(attachment.url);
     }
@@ -2941,7 +2954,7 @@ function toolResultBubbleHtml(message) {
     const readoutsHtml = readouts.map(readout => `<div class="cc-tool-result-content">${escapeHtml(readout)}</div>`).join('');
     const contextHtml = contextReadouts.map(result => result.status === 'error'
         ? `<div class="cc-tool-error-text">${escapeHtml(result.text)}</div>`
-        : `<div class="cc-tool-result-content">${escapeHtml(result.text)}${result.image ? `<img class="cc-tool-result-image" src="${escapeHtml(result.image)}" alt="Avatar" style="display:block;max-width:200px;max-height:200px;margin-top:6px;border-radius:6px;">` : ''}</div>`).join('');
+        : `<div class="cc-tool-result-content">${escapeHtml(result.text)}${result.image ? `<img class="cc-tool-result-image" src="${escapeHtml(result.image)}" alt="Avatar">` : ''}</div>`).join('');
     const errorsHtml = errors.map(failedEditHtml).join('');
     return `<article class="cc-message cc-message-has-edit cc-tool-result-message${message.outOfContext ? ' cc-out-of-context' : ''}" data-tool-result-for="${escapeHtml(message.id)}"><button class="cc-tool-result-edit cc-message-edit menu_button" type="button" title="Edit"><i class="fa-solid fa-pencil"></i></button><div class="cc-tool-result-readout">${summaryHtml}${readoutsHtml}${contextHtml}${errorsHtml}</div></article>`;
 }
@@ -3599,11 +3612,9 @@ async function selectRandomKeywords(parameters, signal) {
     return result.keywords;
 }
 async function setAvatarFromAttachment(parameters, signal) {
-    if (typeof parameters.message_id !== 'string' || !parameters.message_id.trim()) throw new Error('message_id must be a non-empty string.');
-    if (typeof parameters.attachment_id !== 'string' || !parameters.attachment_id.trim()) throw new Error('attachment_id must be a non-empty string.');
-    const message = getConversationMessage(parameters.message_id);
-    const attachment = normalizeImageAttachments(message?.attachments).find(item => item.id === parameters.attachment_id);
-    if (!attachment) throw new Error('The requested editor attachment no longer exists.');
+    if (typeof parameters.image_id !== 'string' || !parameters.image_id.trim()) throw new Error('image_id must be a non-empty string.');
+    const attachment = findImageAttachment(parameters.image_id.trim());
+    if (!attachment) throw new Error(`No image ${parameters.image_id} exists in this editor conversation.`);
     const image = await fetch(attachment.url, { signal });
     if (!image.ok) throw new Error(`Could not fetch the requested attachment (HTTP ${image.status}).`);
     const blob = await image.blob();
@@ -3716,11 +3727,7 @@ async function characterDesignerMetadata(conversation) {
         reference_cards: await Promise.all(references.map(character => compactReferenceCard(character, !descriptionsRead.has(cardId(character))))),
     };
     const attachments = conversation.messages.flatMap(message => normalizeImageAttachments(message.attachments).map(attachment => ({
-        message_id: message.id,
-        attachment_id: attachment.id,
-        display_label: attachmentDisplayLabel(attachment),
-        title: attachment.title,
-        image: true,
+        image_id: attachmentDisplayLabel(attachment),
         playable_media_url: attachment.url,
     })));
     const metadata = { card_workspace: cardWorkspace };
@@ -4534,7 +4541,7 @@ async function generateAssistant(conversation, retriesRemaining = MAX_TOOL_RETRI
             const target = call.name === 'random_keywords' ? 'Keyword selection' : call.name === 'set_name' ? 'Name' : 'Avatar';
             if (result instanceof Error) return { tool: call.name, status: 'error', target, error: result.message };
             const image = call.name === 'set_avatar_from_attachment'
-                ? normalizeImageAttachments(getConversationMessage(call.args?.message_id)?.attachments).find(item => item.id === call.args?.attachment_id)?.url || ''
+                ? findImageAttachment(String(call.args?.image_id || '').trim())?.url || ''
                 : '';
             return { tool: call.name, status: 'success', target, output: String(result), ...(image ? { image } : {}) };
         });

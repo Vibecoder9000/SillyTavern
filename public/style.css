@@ -6862,6 +6862,8 @@ button.cc-diff-jump:focus-visible { outline: 2px solid var(--SmartThemeBodyColor
 .cc-tool-result-readout { line-height: 1.35; }
 .cc-tool-result-summary { font-size: calc(var(--mainFontSize) * .88); }
 .cc-tool-result-content { font-size: calc(var(--mainFontSize) * .88); }
+.cc-tool-result-content:has(.cc-tool-result-image) { max-height: none; overflow-y: visible; }
+.cc-tool-result-image { display: block; max-width: 200px; max-height: 200px; margin-top: 6px; border-radius: 6px; }
 .cc-tool-result-message .cc-failed-diff,
 .cc-tool-result-message .cc-tool-error-text { margin-top: 0; font-size: calc(var(--mainFontSize) * .88); }
 .cc-editor-card-changes { flex: 0 0 auto; padding: 4px 8px; border-top: 1px solid var(--SmartThemeBorderColor); font-size: calc(var(--mainFontSize) * .88); }

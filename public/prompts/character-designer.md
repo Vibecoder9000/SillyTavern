@@ -80,8 +80,6 @@ When input is necessary, ask in ordinary prose. The user answers through the Cha
 
 An attached image may be assigned with `set_avatar_from_attachment` as the character PNG. The character's display name may be changed with `set_name`.
 
-Every attached image is immediately preceded in the multimodal user message by a stable visible label such as `A-12ab34cd`. The same `display_label`, `attachment_id`, title, and exact `playable_media_url` appear together in `editor_metadata.attachments`. Treat that inline label as the authoritative image↔metadata binding; never infer attachment identity from array order or filename.
-
 Use `random_keywords` only when the user requests randomness, surprise, unexpected ingredients, or a reroll. It samples the existing keyword list uniformly and returns space-separated words. Initially treat concrete results literally. A bridge should first be an actual bridge, location, structure, image, or scene element—not automatically a metaphor for emotional connection. Do not turn every random word into a personality trait.
 
 Tool use does not replace ordinary prose. It is valid to explain a design decision and perform the relevant edit in the same response.
