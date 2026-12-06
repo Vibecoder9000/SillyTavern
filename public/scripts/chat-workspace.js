@@ -472,6 +472,12 @@ function receiveWorkspaceChildMessage(message, source, origin) {
     }
     if (message.type === 'unloading') {
         runtimeController.markUnloaded(slot.id);
+        // The frame is rebooting on its own. Cover it again so boot progress and
+        // the stall timeout are visible instead of a silent child splash.
+        lastBootStage = 'reloading';
+        setLoaderMessage('Reloading…');
+        loaderElement.hidden = false;
+        armBootTimeout();
         if (runtimeController.activeSessionId && !runtimeController.pendingSessionId) {
             requestActivation(runtimeController.activeSessionId, { force: true, recovering: true });
         }

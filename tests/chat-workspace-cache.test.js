@@ -144,6 +144,38 @@ describe('chat workspace cache', () => {
         expect(retryTask).toHaveBeenCalledTimes(2);
     });
 
+    test('a reloaded frame never awaits a load left pending by its unloaded document', async () => {
+        // An entry made by another document whose load can never settle (that
+        // document unloaded mid-load). Awaiting it would hang the frame's boot.
+        const parent = useWorkspaceWindow();
+        const orphaned = { realm: {}, settled: false, value: undefined, promise: new Promise(() => {}) };
+        parent.__sillyTavernWorkspaceCacheV1__ = {
+            values: new Map([['settings', orphaned]]),
+            once: new Map([['task', { ...orphaned }]]),
+            chats: new Map(),
+        };
+        const loader = jest.fn(async () => ({ fresh: true }));
+
+        await expect(getWorkspaceCachedValue('settings', loader)).resolves.toEqual({ fresh: true });
+        await expect(runOncePerWorkspace('task', loader)).resolves.toEqual({ fresh: true });
+        expect(loader).toHaveBeenCalledTimes(2);
+    });
+
+    test('a reloaded frame reads settled values without awaiting foreign promises', async () => {
+        const parent = useWorkspaceWindow();
+        const foreignPromise = { then: jest.fn() };
+        parent.__sillyTavernWorkspaceCacheV1__ = {
+            values: new Map([['settings', { realm: {}, settled: true, value: { cached: 1 }, promise: foreignPromise }]]),
+            once: new Map(),
+            chats: new Map(),
+        };
+        const loader = jest.fn();
+
+        await expect(getWorkspaceCachedValue('settings', loader)).resolves.toEqual({ cached: 1 });
+        expect(foreignPromise.then).not.toHaveBeenCalled();
+        expect(loader).not.toHaveBeenCalled();
+    });
+
     test('does not retain shared values outside a workspace child', async () => {
         globalThis.window = { location: { search: '' } };
         globalThis.window.parent = globalThis.window;

@@ -116,6 +116,46 @@ export function setWorkspaceChatSnapshot(identity, metadata, messages) {
     }
 }
 
+// Unique to this document. The store lives on the shell window and outlives a
+// reloaded chat frame, so entries record which document created them.
+const DOCUMENT_REALM = {};
+
+/**
+ * Reads a shared entry, creating it from `load` when absent.
+ *
+ * Entries hold plain settled values, never promises shared across documents: a
+ * promise belongs to the document that made it, and once that document unloads
+ * its promise jobs never run. Awaiting it from a reloaded frame (even when it had
+ * already resolved) hangs forever, which stalled the frame's boot on its splash.
+ * A load still pending when its document unloaded can never settle; it is dropped
+ * and loaded again here.
+ * @param {Map<string, any>} map Entry map
+ * @param {string} key Entry key
+ * @param {() => any} load Value loader
+ * @returns {Promise<any>}
+ */
+async function readSharedEntry(map, key, load) {
+    let entry = map.get(key);
+    if (entry && !entry.settled && entry.realm !== DOCUMENT_REALM) {
+        map.delete(key);
+        entry = null;
+    }
+    if (!entry) {
+        const created = { realm: DOCUMENT_REALM, settled: false, value: undefined, promise: null };
+        created.promise = Promise.resolve().then(load).then(value => {
+            created.settled = true;
+            created.value = value;
+            return value;
+        }, error => {
+            if (map.get(key) === created) map.delete(key);
+            throw error;
+        });
+        map.set(key, created);
+        entry = created;
+    }
+    return cloneValue(entry.settled ? entry.value : await entry.promise);
+}
+
 /**
  * Gets a cloned value from the current workspace cache, loading it once when absent.
  * Standalone pages call the loader directly.
@@ -127,15 +167,7 @@ export function setWorkspaceChatSnapshot(identity, metadata, messages) {
 export async function getWorkspaceCachedValue(key, loader) {
     const store = getWorkspaceCacheStore();
     if (!store) return loader();
-
-    if (!store.values.has(key)) {
-        const load = Promise.resolve().then(loader);
-        store.values.set(key, load);
-        load.catch(() => {
-            if (store.values.get(key) === load) store.values.delete(key);
-        });
-    }
-    return cloneValue(await store.values.get(key));
+    return readSharedEntry(store.values, key, loader);
 }
 
 /**
@@ -146,7 +178,8 @@ export async function getWorkspaceCachedValue(key, loader) {
 export function setWorkspaceCachedValue(key, value) {
     const store = getWorkspaceCacheStore();
     if (!store) return;
-    store.values.set(key, Promise.resolve(cloneValue(value)));
+    const settled = cloneValue(value);
+    store.values.set(key, { realm: DOCUMENT_REALM, settled: true, value: settled, promise: null });
 }
 
 /**
@@ -169,13 +202,5 @@ export function invalidateWorkspaceCachedValue(key) {
 export async function runOncePerWorkspace(key, task) {
     const store = getWorkspaceCacheStore();
     if (!store) return task();
-
-    if (!store.once.has(key)) {
-        const run = Promise.resolve().then(task);
-        store.once.set(key, run);
-        run.catch(() => {
-            if (store.once.get(key) === run) store.once.delete(key);
-        });
-    }
-    return cloneValue(await store.once.get(key));
+    return readSharedEntry(store.once, key, task);
 }

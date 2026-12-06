@@ -2,7 +2,10 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <!-- Only the top-level page's viewport tag counts; index.html runs inside an iframe, so its
+         interactive-widget is ignored. Without it here, Firefox Android pans over the keyboard
+         instead of resizing, and the iframe repaints late when the pan snaps back. -->
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="robots" content="noindex, nofollow">
