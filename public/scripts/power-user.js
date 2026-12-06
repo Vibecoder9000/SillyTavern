@@ -1339,46 +1339,40 @@ function applyChatWidth(type) {
     $('#chat_width_slider_counter').val(power_user.chat_width);
 }
 
+const THEME_COLOR_VARS = {
+    main: ['--SmartThemeBodyColor', 'main_text_color'],
+    italics: ['--SmartThemeEmColor', 'italics_text_color'],
+    underline: ['--SmartThemeUnderlineColor', 'underline_text_color'],
+    quote: ['--SmartThemeQuoteColor', 'quote_text_color'],
+    blurTint: ['--SmartThemeBlurTintColor', 'blur_tint_color'],
+    chatTint: ['--SmartThemeChatTintColor', 'chat_tint_color'],
+    userMesBlurTint: ['--SmartThemeUserMesBlurTintColor', 'user_mes_blur_tint_color'],
+    botMesBlurTint: ['--SmartThemeBotMesBlurTintColor', 'bot_mes_blur_tint_color'],
+    shadow: ['--SmartThemeShadowColor', 'shadow_color'],
+    border: ['--SmartThemeBorderColor', 'border_color'],
+};
+
 function applyThemeColor(type) {
-    if (type === 'main') {
-        document.documentElement.style.setProperty('--SmartThemeBodyColor', power_user.main_text_color);
-        const color = power_user.main_text_color.split('(')[1].split(')')[0].split(',');
-        document.documentElement.style.setProperty('--SmartThemeCheckboxBgColorR', color[0]);
-        document.documentElement.style.setProperty('--SmartThemeCheckboxBgColorG', color[1]);
-        document.documentElement.style.setProperty('--SmartThemeCheckboxBgColorB', color[2]);
-        document.documentElement.style.setProperty('--SmartThemeCheckboxBgColorA', color[3]);
+    if (!type) {
+        for (const key of Object.keys(THEME_COLOR_VARS)) applyThemeColor(key);
+        return;
     }
-    if (type === 'italics') {
-        document.documentElement.style.setProperty('--SmartThemeEmColor', power_user.italics_text_color);
-    }
-    if (type === 'underline') {
-        document.documentElement.style.setProperty('--SmartThemeUnderlineColor', power_user.underline_text_color);
-    }
-    if (type === 'quote') {
-        document.documentElement.style.setProperty('--SmartThemeQuoteColor', power_user.quote_text_color);
-    }
-    /*     if (type === 'fastUIBG') {
-            document.documentElement.style.setProperty('--SmartThemeFastUIBGColor', power_user.fastui_bg_color);
-        } */
-    if (type === 'blurTint') {
-        let metaThemeColor = document.querySelector('meta[name=theme-color]');
-        document.documentElement.style.setProperty('--SmartThemeBlurTintColor', power_user.blur_tint_color);
-        metaThemeColor.setAttribute('content', power_user.blur_tint_color);
-    }
-    if (type === 'chatTint') {
-        document.documentElement.style.setProperty('--SmartThemeChatTintColor', power_user.chat_tint_color);
-    }
-    if (type === 'userMesBlurTint') {
-        document.documentElement.style.setProperty('--SmartThemeUserMesBlurTintColor', power_user.user_mes_blur_tint_color);
-    }
-    if (type === 'botMesBlurTint') {
-        document.documentElement.style.setProperty('--SmartThemeBotMesBlurTintColor', power_user.bot_mes_blur_tint_color);
-    }
-    if (type === 'shadow') {
-        document.documentElement.style.setProperty('--SmartThemeShadowColor', power_user.shadow_color);
-    }
-    if (type === 'border') {
-        document.documentElement.style.setProperty('--SmartThemeBorderColor', power_user.border_color);
+
+    const entry = THEME_COLOR_VARS[type];
+    if (!entry) return;
+
+    const { style } = document.documentElement;
+    const value = power_user[entry[1]];
+    style.setProperty(entry[0], value);
+
+    if (type === 'main' && value?.includes('(')) {
+        const [r, g, b, a] = value.slice(value.indexOf('(') + 1, value.indexOf(')')).split(',');
+        style.setProperty('--SmartThemeCheckboxBgColorR', r);
+        style.setProperty('--SmartThemeCheckboxBgColorG', g);
+        style.setProperty('--SmartThemeCheckboxBgColorB', b);
+        style.setProperty('--SmartThemeCheckboxBgColorA', a);
+    } else if (type === 'blurTint') {
+        document.querySelector('meta[name=theme-color]')?.setAttribute('content', value);
     }
 }
 
