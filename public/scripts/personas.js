@@ -994,14 +994,21 @@ export async function convertCharacterToPersona(characterId = null) {
     return true;
 }
 
+let personaTokenCountSeq = 0;
+
+const runCountPersonaDescriptionTokens = debounce(async (seq) => {
+    const description = String($('#persona_description').val());
+    const count = await getTokenCountAsync(description);
+    if (seq !== personaTokenCountSeq) return;
+    $('#persona_description_token_count').text(String(count));
+}, debounce_timeout.relaxed);
+
 /**
  * Counts the number of tokens in a persona description.
  */
-const countPersonaDescriptionTokens = debounce(async () => {
-    const description = String($('#persona_description').val());
-    const count = await getTokenCountAsync(description);
-    $('#persona_description_token_count').text(String(count));
-}, debounce_timeout.relaxed);
+function countPersonaDescriptionTokens() {
+    runCountPersonaDescriptionTokens(++personaTokenCountSeq);
+}
 
 /**
  * Updates the UI for the Persona Management page with the current persona values
@@ -1018,14 +1025,8 @@ export function setPersonaDescription({ updateUi = true } = {}) {
     $('#persona_depth_position_settings').toggle(power_user.persona_description_position === persona_description_positions.AT_DEPTH);
     $('#persona_description').val(power_user.persona_description);
     $('#persona_depth_value').val(power_user.persona_description_depth ?? DEFAULT_DEPTH);
-    $('#persona_description_position')
-        .val(power_user.persona_description_position)
-        .find(`option[value="${power_user.persona_description_position}"]`)
-        .attr('selected', String(true));
-    $('#persona_depth_role')
-        .val(power_user.persona_description_role)
-        .find(`option[value="${power_user.persona_description_role}"]`)
-        .prop('selected', String(true));
+    $('#persona_description_position').val(power_user.persona_description_position);
+    $('#persona_depth_role').val(power_user.persona_description_role);
     $('#persona_lore_button').toggleClass('world_set', !!power_user.persona_description_lorebook);
     countPersonaDescriptionTokens();
 
@@ -1420,7 +1421,7 @@ async function unlockPersona(type = 'chat') {
             if (chat_metadata.persona) {
                 console.log(`Unlocking persona ${user_avatar} from this chat`);
                 delete chat_metadata.persona;
-                await saveMetadata();
+                saveMetadataDebounced();
                 if (power_user.persona_show_notifications && !isPersonaPanelOpen()) {
                     toastr.info(t`Persona ${name1} is now unlocked from this chat.`, t`Persona Unlocked`);
                 }
@@ -1801,7 +1802,6 @@ async function toggleDefaultPersona(avatarId, { quiet = false } = {}) {
     }
 
     saveSettingsDebounced();
-    await refreshPersonaList(avatarId, true);
 }
 
 /**
@@ -1833,6 +1833,8 @@ function getPersonaStates(avatarId) {
         },
     };
 }
+
+let lastPersonaTempInfo = '';
 
 /**
  * Updates the UI to reflect the current states of all personas and the selected user's persona.
@@ -1881,20 +1883,25 @@ function updatePersonaUIStates({ navigateToCurrent = false, updateCards = true }
     // Persona panel info block
     const { isTemporary, info } = getPersonaTemporaryLockInfo();
     if (isTemporary) {
-        const messageContainer = document.createElement('div');
-        const messageSpan = document.createElement('span');
-        messageSpan.textContent = t`Temporary persona in use.`;
-        messageContainer.appendChild(messageSpan);
-        messageContainer.classList.add('flex-container', 'alignItemsBaseline');
+        const infoBlockEl = document.getElementById('persona_connections_info_block');
+        if (info !== lastPersonaTempInfo || !infoBlockEl?.classList.contains('info-block')) {
+            lastPersonaTempInfo = info;
+            const messageContainer = document.createElement('div');
+            const messageSpan = document.createElement('span');
+            messageSpan.textContent = t`Temporary persona in use.`;
+            messageContainer.appendChild(messageSpan);
+            messageContainer.classList.add('flex-container', 'alignItemsBaseline');
 
-        const infoIcon = document.createElement('i');
-        infoIcon.classList.add('fa-solid', 'fa-circle-info', 'opacity50p');
-        infoIcon.title = info;
-        messageContainer.appendChild(infoIcon);
+            const infoIcon = document.createElement('i');
+            infoIcon.classList.add('fa-solid', 'fa-circle-info', 'opacity50p');
+            infoIcon.title = info;
+            messageContainer.appendChild(infoIcon);
 
-        // Set the info block content
-        setInfoBlock('#persona_connections_info_block', messageContainer, 'hint');
+            // Set the info block content
+            setInfoBlock(infoBlockEl || '#persona_connections_info_block', messageContainer, 'hint');
+        }
     } else {
+        lastPersonaTempInfo = '';
         // Clear the info block if no condition applies
         clearInfoBlock('#persona_connections_info_block');
     }

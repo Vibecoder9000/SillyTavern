@@ -477,19 +477,20 @@ export function initSwipePicker() {
         await openSwipePicker(mesId);
     }
 
+    const $chat = $('#chat');
     if (isMobile()) {
         addLongPressEvent('.swipes-counter.swipe-picker-enabled', onSwipeCounterClick);
     } else {
-        $(document).on('click', '.swipes-counter.swipe-picker-enabled', onSwipeCounterClick);
+        $chat.on('click', '.swipes-counter.swipe-picker-enabled', onSwipeCounterClick);
     }
-    $(document).on('keydown', '.swipes-counter.swipe-picker-enabled', async function (e) {
+    $chat.on('keydown', '.swipes-counter.swipe-picker-enabled', async function (e) {
         if (e.key !== ' ') {
             return;
         }
 
         onSwipeCounterClick.call(this, e);
     });
-    $(document).on('click', '.mes_swipe_picker', async function (e) {
+    $chat.on('click', '.mes_swipe_picker', async function (e) {
         e.preventDefault();
         e.stopPropagation();
 

@@ -2275,7 +2275,7 @@ export function initChatUtilities() {
     // Download links inside messages (<a download>, video download buttons). Letting the browser handle
     // these hands the URL to its download manager, which may not carry the session cookie / basic auth
     // (Firefox Android), so the download fails with 401. Fetch in-page and save a blob instead.
-    $(document).on('click', '.mes_text a[download]', async function (e) {
+    chatElement.on('click', '.mes_text a[download]', async function (e) {
         const href = this.getAttribute('href');
         if (!href || /^(blob|data):/i.test(href)) {
             return;
@@ -2316,19 +2316,19 @@ export function initChatUtilities() {
         }
     });
 
-    $(document).on('click', '.mes_hide', async function () {
+    chatElement.on('click', '.mes_hide', async function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
         await hideChatMessageRange(messageId, messageId, false);
     });
 
-    $(document).on('click', '.mes_unhide', async function () {
+    chatElement.on('click', '.mes_unhide', async function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
         await hideChatMessageRange(messageId, messageId, true);
     });
 
-    $(document).on('click', '.mes_file_delete', async function () {
+    chatElement.on('click', '.mes_file_delete', async function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
         const fileBlock = $(this).closest('.mes_file_container');
@@ -2336,7 +2336,7 @@ export function initChatUtilities() {
         await deleteMessageFile(messageBlock, messageId, fileIndex);
     });
 
-    $(document).on('click', '.mes_file_open', async function () {
+    chatElement.on('click', '.mes_file_open', async function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
         const fileBlock = $(this).closest('.mes_file_container');
@@ -2344,7 +2344,7 @@ export function initChatUtilities() {
         await viewMessageFile(messageId, fileIndex);
     });
 
-    $(document).on('click', '.assistant_note_export', async function (_e) {
+    chatElement.on('click', '.assistant_note_export', async function (_e) {
         /** @type {ChatHeader} */
         const chatHeader = {
             chat_metadata: chat_metadata,
@@ -2359,7 +2359,7 @@ export function initChatUtilities() {
         download(chatToSave.map((m) => JSON.stringify(m)).join('\n'), `Assistant - ${humanizedDateTime()}.jsonl`, 'application/json');
     });
 
-    $(document).on('click', '.assistant_note_import', async function () {
+    chatElement.on('click', '.assistant_note_import', async function () {
         const importFile = async () => {
             const file = fileInput.files[0];
             if (!file) {
@@ -2468,7 +2468,7 @@ export function initChatUtilities() {
         $('#file_form').trigger('reset');
     });
 
-    $(document).on('click', '.mes_embed', function () {
+    chatElement.on('click', '.mes_embed', function () {
         const messageBlock = $(this).closest('.mes');
         const messageId = Number(messageBlock.attr('mesid'));
         embedMessageFile(messageId, messageBlock);
@@ -2545,7 +2545,7 @@ export function initChatUtilities() {
         await callGenericPopup(wrapper, POPUP_TYPE.TEXT, '', { wide: true, large: true });
     });
 
-    $(document).on('click', 'body .mes .mes_text, body .mes .mes_reasoning', function (event) {
+    chatElement.on('click', '.mes .mes_text, .mes .mes_reasoning', function (event) {
         if (!power_user.click_to_edit) return;
         if (window.getSelection().toString()) return;
         if ($('.edit_textarea').length) return;

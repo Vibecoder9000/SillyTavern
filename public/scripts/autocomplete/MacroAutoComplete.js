@@ -83,27 +83,34 @@ function shouldActivateMacroAutocomplete(text, cursorPos, { isForced = false, au
     // ALWAYS mode: always show, DEFAULT mode: respect global setting
     const alwaysShow = autocompleteMode === MACRO_AUTOCOMPLETE_MODE.ALWAYS;
     const shouldShowNormally = isForced || alwaysShow || power_user.stscript.autocomplete.showInAllMacroFields;
+    if (!shouldShowNormally) {
+        return false;
+    }
 
     // Whether setting says autocomplete should only activate after typing {{ and two characters after that
     // Ctrl+Space (isForced) overrides this restriction
     const onlyAfter2 = !isForced && power_user.stscript.autocomplete.state === AUTOCOMPLETE_STATE.MIN_LENGTH;
 
+    // Fast path: no macro opener before the cursor means neither inside-macro nor unclosed-scope can match
+    if (cursorPos < 2 || text.lastIndexOf('{{', cursorPos - 2) === -1) {
+        return false;
+    }
+
     // Check if we're right after {{ (just typed the second brace)
-    if (cursorPos >= 2 && text.slice(cursorPos - 2, cursorPos) === '{{') {
-        return shouldShowNormally && !onlyAfter2;
+    if (text.slice(cursorPos - 2, cursorPos) === '{{') {
+        return !onlyAfter2;
     }
 
     // Check if we're inside a macro
     const macro = findMacroAtCursor(text, cursorPos);
     if (macro !== null) {
-        if (!shouldShowNormally) return false;
         return !onlyAfter2 || (macro.content.trim()).length >= 2;
     }
 
     // Check if we're in scoped content of an unclosed scoped macro
     const textUpToCursor = text.slice(0, cursorPos);
     const unclosedScopes = findUnclosedScopes(textUpToCursor);
-    return shouldShowNormally && unclosedScopes.length > 0;
+    return unclosedScopes.length > 0;
 }
 
 /**
@@ -207,8 +214,9 @@ function hasMacroAttribute(element) {
  * Handles node changes from MutationObserver - checks for macro autocomplete attribute.
  *
  * @param {Node} node - The node to check.
+ * @param {boolean} [checkChildren=true] - Whether to also check descendant elements.
  */
-function handleNodeChange(node) {
+function handleNodeChange(node, checkChildren = true) {
     if (node.nodeType !== Node.ELEMENT_NODE || !(node instanceof Element)) {
         return;
     }
@@ -218,6 +226,10 @@ function handleNodeChange(node) {
         if (node instanceof HTMLTextAreaElement || node instanceof HTMLInputElement) {
             initializeElement(node);
         }
+    }
+
+    if (!checkChildren || node.childElementCount === 0) {
+        return;
     }
 
     // Check child elements - select all elements with the attribute (any value or no value)
@@ -237,7 +249,7 @@ const observer = new MutationObserver(mutations => {
     for (const mutation of mutations) {
         if (mutation.type === 'childList') {
             for (const node of mutation.addedNodes) {
-                handleNodeChange(node);
+                handleNodeChange(node, true);
             }
         }
         if (mutation.type === 'attributes') {
@@ -246,7 +258,7 @@ const observer = new MutationObserver(mutations => {
                                    mutation.attributeName === MACRO_AUTOCOMPLETE_MODE_ATTRIBUTE ||
                                    mutation.attributeName === MACRO_AUTOCOMPLETE_STYLE_ATTRIBUTE;
             if (isRelevantAttr && target instanceof Element) {
-                handleNodeChange(target);
+                handleNodeChange(target, false);
             }
         }
     }

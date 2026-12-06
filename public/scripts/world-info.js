@@ -2286,7 +2286,13 @@ function clearEntryList($list) {
         $.cleanData([$select[0]]);
     });
 
-    // Step 3: Clean <div>, <span>, <input>
+    // Step 3: Clean <div>, <span>, <input> (destroy jQuery UI autocompletes first so document click.menu handlers don't leak)
+    $list.find('input.ui-autocomplete-input').each(function () {
+        const $input = $(this);
+        if ($input.autocomplete('instance')) {
+            $input.autocomplete('destroy');
+        }
+    });
     $list.find('div, span, input').each(function () {
         const $elem = $(this);
         $elem.off();

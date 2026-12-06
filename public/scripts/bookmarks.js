@@ -721,14 +721,15 @@ export function initBookmarks() {
         $('#shadow_select_chat_popup').css('display', 'none');
     });
 
-    $(document).on('click', '.mes_create_bookmark', async function () {
+    const $chat = $('#chat');
+    $chat.on('click', '.mes_create_bookmark', async function () {
         const mesId = $(this).closest('.mes').attr('mesid');
         if (mesId !== undefined) {
             await createNewBookmark(Number(mesId));
         }
     });
 
-    $(document).on('click', '.mes_create_branch', async function () {
+    $chat.on('click', '.mes_create_branch', async function () {
         const mesId = $(this).closest('.mes').attr('mesid');
         if (mesId !== undefined) {
             await branchChat(Number(mesId));

@@ -16064,8 +16064,8 @@ jQuery(async function () {
     ///// SWIPE BUTTON CLICKS ///////
 
     //limit swiping to only last message clicks
-    $(document).on('click', '.last_mes .swipe_right', async (e, data) => await swipe(e, SWIPE_DIRECTION.RIGHT, data));
-    $(document).on('click', '.last_mes .swipe_left', async (e, data) => await swipe(e, SWIPE_DIRECTION.LEFT, data));
+    chatElement.on('click', '.last_mes .swipe_right', async (e, data) => await swipe(e, SWIPE_DIRECTION.RIGHT, data));
+    chatElement.on('click', '.last_mes .swipe_left', async (e, data) => await swipe(e, SWIPE_DIRECTION.LEFT, data));
 
     initCharacterSearch();
 
@@ -16210,7 +16210,7 @@ jQuery(async function () {
     };
     chatElementScroll.addEventListener('scroll', chatScrollHandler, { passive: true });
 
-    $(document).on('click', '.mes', function () {
+    chatElement.on('click', '.mes', function () {
         //when a 'delete message' parent div is clicked
         // and we are in delete mode and del_checkbox is visible
         if (!is_delete_mode || !$(this).children('.del_checkbox').is(':visible')) {
@@ -16790,7 +16790,7 @@ jQuery(async function () {
 
     //********************
     //***Message Editor***
-    $(document).on('click', '.mes_edit', async function () {
+    chatElement.on('click', '.mes_edit', async function () {
         if (is_delete_mode) {
             return;
         }
@@ -16823,15 +16823,18 @@ jQuery(async function () {
         }
     });
 
-    $(document).on('input', '#curEditTextarea', function () {
+    chatElement.on('input', '#curEditTextarea', function () {
         if (power_user.auto_save_msg_edits === true) {
             messageEditAuto($(this));
         }
     });
 
-    $(document).on('click', '.extraMesButtonsHint', function (e) {
+    let hasExpandedExtraMesButtons = false;
+
+    chatElement.on('click', '.extraMesButtonsHint', function (e) {
         const $hint = $(e.target);
         const $buttons = $hint.siblings('.extraMesButtons');
+        hasExpandedExtraMesButtons = true;
 
         $hint.transition({
             opacity: 0,
@@ -16856,19 +16859,21 @@ jQuery(async function () {
 
     $(document).on('click', function (e) {
         // Expanded options don't need to be closed
-        if (power_user.expand_message_actions) {
+        if (power_user.expand_message_actions || !hasExpandedExtraMesButtons) {
             return;
         }
 
         // Check if the click was outside the relevant elements
         if (!$(e.target).closest('.extraMesButtons, .extraMesButtonsHint').length) {
-            const $visibleButtons = $('.extraMesButtons.visible');
+            const $visibleButtons = chatElement.find('.extraMesButtons.visible');
 
             if (!$visibleButtons.length) {
+                hasExpandedExtraMesButtons = false;
                 return;
             }
 
-            const $hiddenHints = $('.extraMesButtonsHint:hidden');
+            hasExpandedExtraMesButtons = false;
+            const $hiddenHints = chatElement.find('.extraMesButtonsHint:hidden');
 
             // Transition out the .extraMesButtons first
             $visibleButtons.transition({
@@ -16897,11 +16902,11 @@ jQuery(async function () {
         }
     });
 
-    $(document).on('click', '.mes_edit_cancel', async function () {
+    chatElement.on('click', '.mes_edit_cancel', async function () {
         await messageEditCancel.call(this, this_edit_mes_id);
     });
 
-    $(document).on('click', '.mes_edit_up', async function () {
+    chatElement.on('click', '.mes_edit_up', async function () {
         if (this_edit_mes_id <= 0) {
             return;
         }
@@ -16909,7 +16914,7 @@ jQuery(async function () {
         await messageEditMove(this_edit_mes_id, targetId);
     });
 
-    $(document).on('click', '.mes_edit_down', async function () {
+    chatElement.on('click', '.mes_edit_down', async function () {
         if (this_edit_mes_id >= chat.length - 1) {
             return;
         }
@@ -16918,7 +16923,7 @@ jQuery(async function () {
         await messageEditMove(this_edit_mes_id, targetId);
     });
 
-    $(document).on('click', '.mes_edit_copy', async function () {
+    chatElement.on('click', '.mes_edit_copy', async function () {
         const confirmation = await callGenericPopup(t`Create a copy of this message?`, POPUP_TYPE.CONFIRM);
         if (!confirmation) {
             return;
@@ -16945,7 +16950,7 @@ jQuery(async function () {
         showSwipeButtons();
     });
 
-    $(document).on('click', '.mes_edit_delete', async function (event, customData) {
+    chatElement.on('click', '.mes_edit_delete', async function (event, customData) {
         const fromSlashCommand = customData?.fromSlashCommand || false;
         const message = chat[this_edit_mes_id];
         const selectedSwipe = message.swipe_id ?? undefined;
@@ -16954,7 +16959,7 @@ jQuery(async function () {
         await deleteMessage(Number(this_edit_mes_id), canDeleteSwipe ? selectedSwipe : undefined, power_user.confirm_message_delete && fromSlashCommand !== true);
     });
 
-    $(document).on('click', '.mes_edit_done', async function () {
+    chatElement.on('click', '.mes_edit_done', async function () {
         await messageEditDone($(this));
     });
 
@@ -17093,19 +17098,20 @@ jQuery(async function () {
         await duplicateCharacter();
     });
 
-    $(document).on('click', '.mes_stop', function () {
+    chatElement.on('click', '.mes_stop', function () {
         stopGeneration();
     });
 
-    $(document).on('click', '#form_sheld .stscript_continue', function () {
+    const $formSheld = $('#form_sheld');
+    $formSheld.on('click', '.stscript_continue', function () {
         pauseScriptExecution();
     });
 
-    $(document).on('click', '#form_sheld .stscript_pause', function () {
+    $formSheld.on('click', '.stscript_pause', function () {
         pauseScriptExecution();
     });
 
-    $(document).on('click', '#form_sheld .stscript_stop', function () {
+    $formSheld.on('click', '.stscript_stop', function () {
         stopScriptExecution();
     });
 
@@ -17195,7 +17201,7 @@ jQuery(async function () {
         resetMovableStyles(drawerId);
     });
 
-    $(document).on('click', '.mes .avatar', function () {
+    chatElement.on('click', '.mes .avatar', function () {
         const messageElement = $(this).closest('.mes');
         const thumbURL = $(this).children('img').attr('src');
         const charsPath = '/characters/';
@@ -17547,7 +17553,7 @@ jQuery(async function () {
         $('#avatar-and-name-block').slideToggle();
     });
 
-    $(document).on('click', '#show_more_messages', async function (event) {
+    chatElement.on('click', '#show_more_messages', async function (event) {
         event.stopPropagation();
         event.preventDefault();
         await showMoreMessages();
@@ -17559,7 +17565,7 @@ jQuery(async function () {
     });
 
     // Manual tool execution button handler
-    $(document).on('click', '.tool-execute-button', async function (e) {
+    chatElement.on('click', '.tool-execute-button', async function (e) {
         e.stopPropagation();
         e.preventDefault();
         const button = $(this);
@@ -17602,7 +17608,7 @@ jQuery(async function () {
         }
     });
 
-    $(document).on('click', '.tool-continue-button', async function (e) {
+    chatElement.on('click', '.tool-continue-button', async function (e) {
         e.stopPropagation();
         e.preventDefault();
         const button = $(this);
@@ -17643,7 +17649,7 @@ jQuery(async function () {
         }
     });
 
-    $(document).on('click', '.sd-tool-progress-button, .sd-tool-draft-cell', async function (e) {
+    chatElement.on('click', '.sd-tool-progress-button, .sd-tool-draft-cell', async function (e) {
         e.stopPropagation();
         e.preventDefault();
         const button = $(this);
@@ -17676,7 +17682,7 @@ jQuery(async function () {
         }
     });
 
-    $(document).on('click', '.tool-stop-command-button', async function (e) {
+    chatElement.on('click', '.tool-stop-command-button', async function (e) {
         e.stopPropagation();
         e.preventDefault();
         const button = $(this);
@@ -17704,7 +17710,7 @@ jQuery(async function () {
         }
     });
 
-    $(document).on('click', '.tool-shell-call-box, .tool-shell-result-box, .tool-python-result-box', function (e) {
+    chatElement.on('click', '.tool-shell-call-box, .tool-shell-result-box, .tool-python-result-box', function (e) {
         e.stopPropagation();
     });
 

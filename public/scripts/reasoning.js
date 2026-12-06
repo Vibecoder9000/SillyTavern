@@ -1237,13 +1237,15 @@ function setReasoningEventHandlers() {
         message.extra.reasoning_type = message.extra.reasoning_type ? ReasoningType.Edited : ReasoningType.Manual;
     }
 
-    $(document).on('click', '.mes_reasoning_details', function (e) {
+    const $chat = $('#chat');
+
+    $chat.on('click', '.mes_reasoning_details', function (e) {
         if (!e.target.closest('.mes_reasoning_actions') && !e.target.closest('.mes_reasoning_header')) {
             e.preventDefault();
         }
     });
 
-    $(document).on('click', '.mes_reasoning_header', function (e) {
+    $chat.on('click', '.mes_reasoning_header', function (e) {
         const details = $(this).closest('.mes_reasoning_details');
         // Keep click behavior aligned with CSS: only blocks with backing content can toggle or enter edit mode.
         if (details.attr('data-has-content') !== 'true') {
@@ -1262,12 +1264,12 @@ function setReasoningEventHandlers() {
         }
     });
 
-    $(document).on('click', '.mes_reasoning_copy', (e) => {
+    $chat.on('click', '.mes_reasoning_copy', (e) => {
         e.stopPropagation();
         e.preventDefault();
     });
 
-    $(document).on('click', '.mes_reasoning_edit', function (e) {
+    $chat.on('click', '.mes_reasoning_edit', function (e) {
         e.stopPropagation();
         e.preventDefault();
         const { message, messageBlock } = getMessageFromJquery(this);
@@ -1320,7 +1322,7 @@ function setReasoningEventHandlers() {
         $('.mes_reasoning_details[open] .mes_reasoning_header').trigger('click');
     });
 
-    $(document).on('click', '.mes_reasoning_edit_done', async function (e) {
+    $chat.on('click', '.mes_reasoning_edit_done', async function (e) {
         e.stopPropagation();
         e.preventDefault();
         const { message, messageId, messageBlock } = getMessageFromJquery(this);
@@ -1346,7 +1348,7 @@ function setReasoningEventHandlers() {
         await eventSource.emit(event_types.MESSAGE_REASONING_EDITED, messageId);
     });
 
-    $(document).on('click', '.mes_reasoning_edit_cancel', function (e) {
+    $chat.on('click', '.mes_reasoning_edit_cancel', function (e) {
         e.stopPropagation();
         e.preventDefault();
 
@@ -1360,7 +1362,7 @@ function setReasoningEventHandlers() {
         closeReasoningDetailsWithoutContent(messageBlock);
     });
 
-    $(document).on('click', '.mes_edit_add_reasoning', async function () {
+    $chat.on('click', '.mes_edit_add_reasoning', async function () {
         const { message, messageBlock } = getMessageFromJquery(this);
         if (!message?.extra) {
             return;
@@ -1390,7 +1392,7 @@ function setReasoningEventHandlers() {
         await saveChatConditional();
     });
 
-    $(document).on('click', '.mes_reasoning_delete', async function (e) {
+    $chat.on('click', '.mes_reasoning_delete', async function (e) {
         e.stopPropagation();
         e.preventDefault();
 

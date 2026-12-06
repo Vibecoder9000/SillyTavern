@@ -36,21 +36,17 @@ function selectServer(event, ui, serverLabel) {
     });
 }
 
-function createServerAutocomplete() {
+function onInputFocus() {
     const inputElement = $(this);
-    const serverLabel = inputElement.data('server-history');
-
-    inputElement
-        .autocomplete({
+    if (!inputElement.autocomplete('instance')) {
+        const serverLabel = inputElement.data('server-history');
+        inputElement.autocomplete({
             source: (i, o) => findServers(i, o, serverLabel),
             select: (e, u) => selectServer(e, u, serverLabel),
             minLength: 0,
-        })
-        .on('focus', onInputFocus); // <== show tag list on click
-}
-
-function onInputFocus() {
-    $(this).autocomplete('search', $(this).val());
+        });
+    }
+    inputElement.autocomplete('search', inputElement.val());
 }
 
 function onServerConnectClick() {
@@ -81,6 +77,6 @@ function onServerConnectClick() {
 }
 
 export function initServerHistory() {
-    $('[data-server-history]').each(createServerAutocomplete);
+    $('[data-server-history]').on('focus', onInputFocus);
     $(document).on('click', '[data-server-connect]', onServerConnectClick);
 }

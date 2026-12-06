@@ -29,6 +29,18 @@ export const AUTOCOMPLETE_STATE = {
     ALWAYS: 2,
 };
 
+/** @type {Set<AutoComplete>} */
+const activeAutoCompletes = new Set();
+window.addEventListener('resize', () => {
+    for (const ac of activeAutoCompletes) {
+        if (ac.isActive && ac.textarea.isConnected) {
+            ac.updatePositionDebounced();
+        } else {
+            activeAutoCompletes.delete(ac);
+        }
+    }
+});
+
 export class AutoComplete {
     /**@type {HTMLTextAreaElement|HTMLInputElement}*/ textarea;
     /**@type {boolean}*/ isFloating = false;
@@ -132,11 +144,6 @@ export class AutoComplete {
                 }
             });
         }
-        window.addEventListener('resize', () => {
-            if (this.isActive) {
-                this.updatePositionDebounced();
-            }
-        });
     }
 
     /**
@@ -283,14 +290,14 @@ export class AutoComplete {
      */
     async show(isInput = false, isForced = false, isSelect = false) {
         //TODO check if isInput and isForced are both required
-        this.text = this.textarea.value;
-        this.isReplaceable = false;
-        this.isShowForced = isForced; // Store forced state for checkIfActivate to access
-
         if (document.activeElement != this.textarea) {
             // only show with textarea in focus
             return this.hide();
         }
+        this.text = this.textarea.value;
+        this.isReplaceable = false;
+        this.isShowForced = isForced; // Store forced state for checkIfActivate to access
+
         if (!this.checkIfActivate()) {
             // only show if provider wants to
             return this.hide();
@@ -454,6 +461,7 @@ export class AutoComplete {
         }
         this.selectedItem = this.selectDefaultItem(this.result);
         this.isActive = true;
+        activeAutoCompletes.add(this);
         this.wasForced = isForced;
         this.renderDebounced();
     }
@@ -462,9 +470,12 @@ export class AutoComplete {
      * Hide autocomplete.
      */
     hide() {
-        this.domWrap?.remove();
-        this.detailsWrap?.remove();
-        this.isActive = false;
+        if (this.isActive) {
+            this.domWrap?.remove();
+            this.detailsWrap?.remove();
+            this.isActive = false;
+            activeAutoCompletes.delete(this);
+        }
         this.isShowingDetails = false;
         this.wasForced = false;
     }
@@ -669,13 +680,16 @@ export class AutoComplete {
             this.clone.style.position = 'fixed';
             this.clone.style.visibility = 'hidden';
             document.body.append(this.clone);
-            const mo = new MutationObserver(muts => {
-                if (muts.find(it => Array.from(it.removedNodes).includes(this.textarea))) {
-                    this.clone.remove();
-                }
-            });
-            if (this.textarea.parentElement) {
-                mo.observe(this.textarea.parentElement, { childList: true });
+            const watchRoot = this.textarea.closest('dialog') || this.textarea;
+            if (watchRoot.parentElement) {
+                const mo = new MutationObserver(() => {
+                    if (!this.textarea.isConnected) {
+                        this.clone?.remove();
+                        this.clone = null;
+                        mo.disconnect();
+                    }
+                });
+                mo.observe(watchRoot.parentElement, { childList: true });
             }
         }
         this.clone.style.height = `${inputRect.height}px`;
