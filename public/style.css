@@ -6384,9 +6384,10 @@ body:has(#character_popup.open) #top-settings-holder:has(.drawer-content.openDra
 }
 
 /* Left navigation panel reveals use transform/opacity in script.js. Avoid
-   Firefox's generic height/display transition for this interaction. */
+   generic height/display transition and hide-scroll animation for this interaction. */
 #top-settings-holder > .drawer > .drawer-content {
     transition: none;
+    animation: none;
 }
 
 /* Keep an exiting side panel above the chat while Layout++ expands underneath
@@ -7615,6 +7616,32 @@ body.layout-plus-plus #groupMemberSpeakPopout {
     contain-intrinsic-block-size: auto 130px;
 }
 
+#rm_print_characters_block > .character_select,
+#rm_print_characters_block > .group_select,
+#rm_print_characters_block > .bogus_folder_select {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 70px;
+}
+
+body.big-avatars #rm_print_characters_block > .character_select,
+body.big-avatars #rm_print_characters_block > .group_select,
+body.big-avatars #rm_print_characters_block > .bogus_folder_select {
+    contain-intrinsic-block-size: auto 100px;
+}
+
+body.charListGrid #rm_print_characters_block > .character_select,
+body.charListGrid #rm_print_characters_block > .group_select,
+body.charListGrid #rm_print_characters_block > .bogus_folder_select {
+    contain-intrinsic-inline-size: auto 100px;
+    contain-intrinsic-block-size: auto 90px;
+}
+
+body.charListGrid.big-avatars #rm_print_characters_block > .character_select,
+body.charListGrid.big-avatars #rm_print_characters_block > .group_select,
+body.charListGrid.big-avatars #rm_print_characters_block > .bogus_folder_select {
+    contain-intrinsic-block-size: auto 130px;
+}
+
 /* Main structure for the model cards */
 .model-card {
     display: flex;
@@ -7952,12 +7979,35 @@ body #send_form,
 body #sheld,
 body #chat,
 body .chat_workspace_tab,
-body .drawer-content {
+body .drawer-content,
+body .left-tab-motion-inner {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
 }
 body #top-bar {
     box-shadow: none !important;
+}
+
+/* Per-avatar Gaussian shadows and per-button/slider CSS filters run expensive CPU
+   passes on every frame when side panels slide or scroll under software rendering. */
+body .avatar img,
+body input[type="range"],
+body input[type="checkbox"] {
+    box-shadow: none !important;
+}
+body .menu_button:not(:hover):not(.active):not(.disabled):not(.toggleEnabled),
+body .right_menu_button:not(:hover):not(.active):not(.selected-right-tab):not(.disabled),
+body .mes_button:not(:hover),
+body input[type="range"]:not(:hover),
+body input[type="checkbox"],
+body #completion_prompt_manager #completion_prompt_manager_list li.completion_prompt_manager_prompt span span span,
+body #completion_prompt_manager .completion_prompt_manager_header_advanced span {
+    filter: none !important;
+}
+
+#completion_prompt_manager #completion_prompt_manager_list > li.completion_prompt_manager_prompt {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 34px;
 }
 
 /* The blurred text glow (global `*` rule plus #chat, #send_textarea, lists) is a Gaussian

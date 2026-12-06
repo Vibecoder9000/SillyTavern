@@ -163,7 +163,6 @@ import {
     download,
     isDataURL,
     getCharaFilename,
-    PAGINATION_TEMPLATE,
     waitUntilCondition,
     escapeRegex,
     resetScrollHeight,
@@ -181,9 +180,6 @@ import {
     saveBase64AsFile,
     uuidv4,
     equalsIgnoreCaseAndAccents,
-    localizePagination,
-    renderPaginationDropdown,
-    paginationDropdownChangeHandler,
     importFromExternalUrl,
     shiftUpByOne,
     shiftDownByOne,
@@ -221,6 +217,7 @@ import {
     applyTagsOnGroupSelect,
     tag_import_setting,
     applyCharacterTagsToMessageDivs,
+    getTagMutationsEpoch,
 } from './scripts/tags.js';
 import { checkOpenRouterAuth, initSecrets, readSecretState } from './scripts/secrets.js';
 import { markdownExclusionExt } from './scripts/showdown-exclusion.js';
@@ -1029,6 +1026,10 @@ async function firstLoadInit() {
     await initSystemMessages();
     reportWorkspaceBootProgress('loading settings and extensions');
     await getSettings(initLoaderHandle, settingsResponse);
+    const initialRightNavPanel = document.getElementById('right-nav-panel');
+    if (initialRightNavPanel) {
+        getLeftTabMotionTarget(initialRightNavPanel);
+    }
     initWorkspaceLastChatUi();
     await checkOpenRouterAuth();
     initKeyboard();
@@ -1811,24 +1812,40 @@ function clearCharacterEditorFields(avatarUrl = '') {
 }
 
 function resetCharacterEditorTextFade() {
-    $('#description_textarea, #firstmessage_textarea').removeClass('cc-character-text-fade-in');
+    document.getElementById('description_textarea')?.classList.remove('cc-character-text-fade-in');
+    document.getElementById('firstmessage_textarea')?.classList.remove('cc-character-text-fade-in');
 }
 
 function animateCharacterEditorTextIn() {
     const duration = getAnimationDuration();
-    $('#description_textarea, #firstmessage_textarea').each(function () {
-        this.classList.remove('cc-character-text-fade-in');
-        this.style.setProperty('--cc-character-text-fade-duration', `${duration}ms`);
-        if (!duration) return;
-        // Force a reflow so repeated character switches restart the animation.
-        void this.offsetWidth;
-        this.classList.add('cc-character-text-fade-in');
-    });
+    const textareas = [
+        document.getElementById('description_textarea'),
+        document.getElementById('firstmessage_textarea'),
+    ].filter(Boolean);
+    if (!textareas.length) return;
+
+    for (const textarea of textareas) {
+        textarea.classList.remove('cc-character-text-fade-in');
+        textarea.style.setProperty('--cc-character-text-fade-duration', `${duration}ms`);
+    }
+    if (!duration) return;
+
+    // Force a single reflow so repeated character switches restart the animation on both fields.
+    void textareas[0].offsetWidth;
+    for (const textarea of textareas) {
+        textarea.classList.add('cc-character-text-fade-in');
+    }
 }
 
+const CHARACTER_DESC_PREVIEW_MAX_LEN = 400;
+let cachedCharacterTemplate = null;
+let cachedBackBlockTemplate = null;
+
 function getBackBlock() {
-    const template = $('#bogus_folder_back_template .bogus_folder_select').clone();
-    return template;
+    if (!cachedBackBlockTemplate) {
+        cachedBackBlockTemplate = document.querySelector('#bogus_folder_back_template .bogus_folder_select');
+    }
+    return /** @type {HTMLElement} */ (cachedBackBlockTemplate.cloneNode(true));
 }
 
 async function getEmptyBlock() {
@@ -1854,50 +1871,153 @@ async function getHiddenBlock(hidden) {
     return $(hiddenBlock);
 }
 
-function getCharacterBlock(item, id) {
+const characterCardPool = new Map();
+
+function getCharacterBlock(item, id, permanentAssistantAvatar = getPermanentAssistantAvatar()) {
     let this_avatar = default_avatar;
     if (item.avatar != 'none') {
         this_avatar = getThumbnailUrl('avatar', item.avatar);
     }
-    // Populate the template
-    const template = $('#character_template .character_select').clone();
-    template.attr({ 'data-chid': id, 'id': `CharID${id}` });
-    template.find('img').attr('src', this_avatar).attr('alt', item.name);
-    template.find('.avatar').attr('title', `[Character] ${item.name}\nFile: ${item.avatar}`);
-    template.find('.ch_name').text(item.name).attr('title', `[Character] ${item.name}`);
-    if (power_user.show_card_avatar_urls) {
-        template.find('.ch_avatar_url').text(item.avatar);
-    }
-    template.find('.ch_fav_icon').css('display', 'none');
-    template.toggleClass('is_fav', item.fav || item.fav == 'true');
-    template.find('.ch_fav').val(item.fav);
 
-    const isAssistant = item.avatar === getPermanentAssistantAvatar();
-    if (!isAssistant) {
-        template.find('.ch_assistant').remove();
+    const poolKey = item.avatar && item.avatar !== 'none' ? item.avatar : null;
+    let entry = poolKey ? characterCardPool.get(poolKey) : null;
+    if (!entry) {
+        if (!cachedCharacterTemplate) {
+            cachedCharacterTemplate = document.querySelector('#character_template .character_select');
+        }
+        const el = /** @type {HTMLElement} */ (cachedCharacterTemplate.cloneNode(true));
+        const avatarEl = el.querySelector('.avatar');
+        const imgEl = avatarEl?.querySelector('img') ?? el.querySelector('img');
+        const nameEl = el.querySelector('.ch_name');
+        const avatarUrlEl = el.querySelector('.ch_avatar_url');
+        const favIconEl = /** @type {HTMLElement|null} */ (el.querySelector('.ch_fav_icon'));
+        if (favIconEl) {
+            favIconEl.style.display = 'none';
+        }
+        const favInputEl = /** @type {HTMLInputElement|null} */ (el.querySelector('.ch_fav'));
+        const assistantEl = /** @type {HTMLElement|null} */ (el.querySelector('.ch_assistant'));
+        const descEl = /** @type {HTMLElement|null} */ (el.querySelector('.ch_description'));
+        const versionEl = /** @type {HTMLElement|null} */ (el.querySelector('.character_version'));
+        const tagsEl = el.querySelector('.tags');
+
+        entry = {
+            el,
+            avatarEl,
+            imgEl,
+            nameEl,
+            avatarUrlEl,
+            favInputEl,
+            assistantEl,
+            descEl,
+            versionEl,
+            tagsEl,
+            lastId: null,
+            lastSrc: null,
+            lastName: null,
+            lastAvatarUrl: null,
+            lastFav: null,
+            lastAssistant: null,
+            lastDesc: null,
+            lastVersion: null,
+            lastTagsSig: null,
+        };
+        if (poolKey) {
+            characterCardPool.set(poolKey, entry);
+        }
     }
 
-    const description = item.data?.creator_notes || '';
-    if (description) {
-        template.find('.ch_description').text(description);
-    } else {
-        template.find('.ch_description').hide();
+    const el = entry.el;
+    const idStr = String(id);
+    if (entry.lastId !== idStr) {
+        entry.lastId = idStr;
+        el.setAttribute('data-chid', idStr);
+        el.id = `CharID${idStr}`;
+    }
+
+    if (entry.imgEl && entry.lastSrc !== this_avatar) {
+        entry.lastSrc = this_avatar;
+        entry.imgEl.setAttribute('src', this_avatar);
+    }
+
+    const itemName = item.name ?? '';
+    if (entry.lastName !== itemName) {
+        entry.lastName = itemName;
+        if (entry.imgEl) {
+            entry.imgEl.setAttribute('alt', itemName);
+        }
+        if (entry.avatarEl) {
+            entry.avatarEl.setAttribute('title', `[Character] ${itemName}\nFile: ${item.avatar}`);
+        }
+        if (entry.nameEl) {
+            entry.nameEl.textContent = itemName;
+            entry.nameEl.setAttribute('title', `[Character] ${itemName}`);
+        }
+    }
+
+    const nextAvatarUrl = power_user.show_card_avatar_urls ? (item.avatar ?? '') : '';
+    if (entry.avatarUrlEl && entry.lastAvatarUrl !== nextAvatarUrl) {
+        entry.lastAvatarUrl = nextAvatarUrl;
+        entry.avatarUrlEl.textContent = nextAvatarUrl;
+    }
+
+    const favVal = String(item.fav ?? '');
+    if (entry.lastFav !== favVal) {
+        entry.lastFav = favVal;
+        el.classList.toggle('is_fav', Boolean(item.fav || item.fav == 'true'));
+        if (entry.favInputEl) {
+            entry.favInputEl.value = favVal;
+        }
+    }
+
+    const isAssistant = item.avatar === permanentAssistantAvatar;
+    if (entry.assistantEl && entry.lastAssistant !== isAssistant) {
+        entry.lastAssistant = isAssistant;
+        entry.assistantEl.style.display = isAssistant ? '' : 'none';
+    }
+
+    const rawDesc = item.data?.creator_notes ? String(item.data.creator_notes) : '';
+    const descPreview = rawDesc.length > CHARACTER_DESC_PREVIEW_MAX_LEN
+        ? rawDesc.slice(0, CHARACTER_DESC_PREVIEW_MAX_LEN)
+        : rawDesc;
+    if (entry.descEl && entry.lastDesc !== descPreview) {
+        entry.lastDesc = descPreview;
+        if (descPreview) {
+            entry.descEl.textContent = descPreview;
+            entry.descEl.style.display = '';
+        } else {
+            entry.descEl.textContent = '';
+            entry.descEl.style.display = 'none';
+        }
     }
 
     const auxFieldName = power_user.aux_field || 'character_version';
-    const auxFieldValue = (item.data && item.data[auxFieldName]) || '';
-    if (auxFieldValue) {
-        template.find('.character_version').text(auxFieldValue);
-    } else {
-        template.find('.character_version').hide();
+    const auxFieldValue = (item.data && item.data[auxFieldName]) ? String(item.data[auxFieldName]) : '';
+    if (entry.versionEl && entry.lastVersion !== auxFieldValue) {
+        entry.lastVersion = auxFieldValue;
+        if (auxFieldValue) {
+            entry.versionEl.textContent = auxFieldValue;
+            entry.versionEl.style.display = '';
+        } else {
+            entry.versionEl.textContent = '';
+            entry.versionEl.style.display = 'none';
+        }
     }
 
-    // Display inline tags
-    const tagsElement = template.find('.tags');
-    printTagList(tagsElement, { forEntityOrKey: id, tagOptions: { isCharacterList: true } });
+    // Update inline tags only when this character's assigned tags or tag definitions changed
+    const itemTagIds = tag_map[item.avatar];
+    const tagsSig = Array.isArray(itemTagIds) && itemTagIds.length > 0
+        ? `${tagDefinitionsEpoch}|${getTagMutationsEpoch()}|${itemTagIds.join(',')}`
+        : '';
+    if (entry.tagsEl && entry.lastTagsSig !== tagsSig) {
+        entry.lastTagsSig = tagsSig;
+        if (tagsSig) {
+            printTagList($(entry.tagsEl), { forEntityOrKey: id, tagOptions: { isCharacterList: true } });
+        } else {
+            entry.tagsEl.replaceChildren();
+        }
+    }
 
-    // Add to the list
-    return template;
+    return el;
 }
 
 const CHARACTER_IMAGE_TRANSITION_OVERLAY_ID = 'character-image-transition-overlay';
@@ -2275,123 +2395,319 @@ function findCharacterListElement(chid, fallback) {
     return document.querySelector(`#rm_print_characters_block .character_select[data-chid="${String(chid)}"]`) || fallback;
 }
 
+let lastTagFiltersSignature = null;
+let tagDefinitionsEpoch = 0;
+let characterPageRenderSeq = 0;
+
+/**
+ * Computes a lightweight fingerprint of tag definitions, assignments, and folder state
+ * so search/sort repaints do not needlessly rebuild all tag filter pills and editor tag lists.
+ * @returns {string} Signature of the current tag filter state
+ */
+function getTagFiltersSignature() {
+    let sig = `${characters.length}|${groups.length}|${power_user.bogus_folders ? 1 : 0}|${power_user.tag_sort_mode || ''}|${power_user.show_tag_filters ? 1 : 0}|${selected_group || ''}|`;
+    for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        sig += `${tag.id},${tag.name},${tag.sort_order ?? ''},${tag.folder_type ?? ''},${tag.color ?? ''},${tag.color2 ?? ''},${tag.is_hidden_on_character_card ? 1 : 0};`;
+    }
+    sig += '|';
+    for (const key in tag_map) {
+        const list = tag_map[key];
+        if (Array.isArray(list) && list.length > 0) {
+            sig += `${key}:${list.join(',')};`;
+        }
+    }
+    if (power_user.bogus_folders) {
+        const tagFilter = entitiesFilter.getFilterData(FILTER_TYPES.TAG);
+        if (tagFilter?.selected?.length) {
+            sig += `|sel:${tagFilter.selected.join(',')}`;
+        }
+    }
+    return sig;
+}
+
+const CHARACTER_PAGE_SIZE_OPTIONS = [10, 25, 50, 100, 250, 500, 1000];
+const CHARACTER_PAGE_SIZE_KEY = 'Characters_PerPage';
+let characterPaginationUi = null;
+const characterPaginationState = {
+    entities: /** @type {Entity[]} */ ([]),
+    perPage: per_page_default,
+    currentPage: 1,
+};
+
+/**
+ * Ensures the persistent character pagination controls are mounted at the top of
+ * #rm_print_characters_pagination without disturbing its sibling toolbar buttons.
+ * @param {number} perPage Current page size
+ * @returns {{ root: HTMLDivElement, navEl: HTMLDivElement, prevEl: HTMLLIElement, nextEl: HTMLLIElement, sizeSelect: HTMLSelectElement, lastNavText: string }|null}
+ */
+function ensureCharacterPaginationUi(perPage) {
+    const container = document.getElementById('rm_print_characters_pagination');
+    if (!container) return null;
+
+    if (characterPaginationUi && characterPaginationUi.root.isConnected) {
+        return characterPaginationUi;
+    }
+
+    // Remove any stale paginationjs node if present while keeping sibling buttons intact
+    container.querySelector(':scope > .paginationjs')?.remove();
+
+    const root = document.createElement('div');
+    root.className = 'paginationjs';
+
+    const navEl = document.createElement('div');
+    navEl.className = 'paginationjs-nav J-paginationjs-nav';
+
+    const pagesEl = document.createElement('div');
+    pagesEl.className = 'paginationjs-pages';
+    const ul = document.createElement('ul');
+
+    const makeBtn = (cls, text, title, onClick) => {
+        const li = document.createElement('li');
+        li.className = cls;
+        li.title = title;
+        const a = document.createElement('a');
+        a.textContent = text;
+        li.appendChild(a);
+        li.addEventListener('click', (e) => {
+            e.preventDefault();
+            if (!li.classList.contains('disabled')) onClick();
+        });
+        ul.appendChild(li);
+        return li;
+    };
+
+    const prevEl = makeBtn('paginationjs-prev J-paginationjs-previous', '<', t`Previous page`, () => renderCharacterPage(characterPaginationState.currentPage - 1));
+    const nextEl = makeBtn('paginationjs-next J-paginationjs-next', '>', t`Next page`, () => renderCharacterPage(characterPaginationState.currentPage + 1));
+    pagesEl.appendChild(ul);
+
+    const sizeChangerEl = document.createElement('div');
+    sizeChangerEl.className = 'paginationjs-size-changer';
+    const sizeSelect = document.createElement('select');
+    sizeSelect.className = 'J-paginationjs-size-select';
+
+    const options = CHARACTER_PAGE_SIZE_OPTIONS.includes(perPage)
+        ? CHARACTER_PAGE_SIZE_OPTIONS
+        : [...CHARACTER_PAGE_SIZE_OPTIONS, perPage].sort((a, b) => a - b);
+    for (const size of options) {
+        const opt = document.createElement('option');
+        opt.value = String(size);
+        opt.textContent = `${size} ${t`/ page`}`;
+        opt.selected = size === perPage;
+        sizeSelect.appendChild(opt);
+    }
+    sizeSelect.addEventListener('change', () => {
+        const nextSize = Number(sizeSelect.value) || per_page_default;
+        accountStorage.setItem(CHARACTER_PAGE_SIZE_KEY, String(nextSize));
+        characterPaginationState.perPage = nextSize;
+        renderCharacterPage(1);
+    });
+    sizeChangerEl.appendChild(sizeSelect);
+
+    root.append(navEl, pagesEl, sizeChangerEl);
+    container.prepend(root);
+
+    characterPaginationUi = { root, navEl, prevEl, nextEl, sizeSelect, lastNavText: '' };
+    return characterPaginationUi;
+}
+
+/**
+ * Renders a single page of character/group/folder cards and updates pagination controls in place.
+ * @param {number} page 1-based page number
+ * @param {number} [restoreScrollTop=0] Scroll position to restore after mounting cards
+ */
+async function renderCharacterPage(page, restoreScrollTop = 0) {
+    const { entities, perPage } = characterPaginationState;
+    const total = entities.length;
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
+    const clampedPage = Math.min(Math.max(1, page), totalPages);
+    characterPaginationState.currentPage = clampedPage;
+    saveCharactersPage = clampedPage;
+
+    const start = (clampedPage - 1) * perPage;
+    const end = Math.min(start + perPage, total);
+
+    const ui = ensureCharacterPaginationUi(perPage);
+    if (ui) {
+        const rangeStart = total > 0 ? start + 1 : 0;
+        const navText = `${rangeStart}-${end} .. ${total}`;
+        if (ui.lastNavText !== navText) {
+            ui.lastNavText = navText;
+            ui.navEl.textContent = navText;
+        }
+        const atFirst = clampedPage <= 1;
+        const atLast = clampedPage >= totalPages;
+        ui.prevEl.classList.toggle('disabled', atFirst);
+        ui.nextEl.classList.toggle('disabled', atLast);
+        const perPageStr = String(perPage);
+        if (ui.sizeSelect.value !== perPageStr) {
+            if (!Array.from(ui.sizeSelect.options).some(opt => opt.value === perPageStr)) {
+                const opt = document.createElement('option');
+                opt.value = perPageStr;
+                opt.textContent = `${perPage} ${t`/ page`}`;
+                ui.sizeSelect.appendChild(opt);
+            }
+            ui.sizeSelect.value = perPageStr;
+        }
+    }
+
+    const renderSeq = ++characterPageRenderSeq;
+    const targetListEl = document.getElementById('rm_print_characters_block');
+    if (!targetListEl) return;
+
+    const prevScrollTop = targetListEl.scrollTop;
+    const permanentAssistantAvatar = getPermanentAssistantAvatar();
+    const nextNodes = [];
+    if (power_user.bogus_folders && isBogusFolderOpen()) {
+        nextNodes.push(getBackBlock());
+    }
+    for (let idx = start; idx < end; idx++) {
+        const i = entities[idx];
+        switch (i.type) {
+            case 'character':
+                nextNodes.push(getCharacterBlock(i.item, i.id, permanentAssistantAvatar));
+                break;
+            case 'group':
+                nextNodes.push(...getGroupBlock(i.item).get());
+                break;
+            case 'tag':
+                nextNodes.push(...getTagBlock(i.item, i.entities, i.hidden, i.isUseless).get());
+                break;
+        }
+    }
+
+    // Skip DOM churn completely when the exact same nodes are already mounted in order
+    const existingChildren = targetListEl.children;
+    let sameOrder = existingChildren.length === nextNodes.length;
+    if (sameOrder) {
+        for (let k = 0; k < nextNodes.length; k++) {
+            if (existingChildren[k] !== nextNodes[k]) {
+                sameOrder = false;
+                break;
+            }
+        }
+    }
+
+    if (!sameOrder) {
+        const fragment = document.createDocumentFragment();
+        for (let k = 0; k < nextNodes.length; k++) {
+            fragment.appendChild(nextNodes[k]);
+        }
+        // Mount cards synchronously before any async template renders so pooled nodes never leave partial DOM.
+        // Avoid reading scrollTop after replaceChildren(), which would force a synchronous layout of all cards.
+        targetListEl.replaceChildren(fragment);
+    }
+    if (restoreScrollTop !== 0 || prevScrollTop !== 0) {
+        targetListEl.scrollTop = restoreScrollTop;
+    }
+    eventSource.emit(event_types.CHARACTER_PAGE_LOADED);
+
+    if (total === 0) {
+        const emptyBlock = await getEmptyBlock();
+        if (renderSeq !== characterPageRenderSeq) return;
+        targetListEl.append(...emptyBlock.get());
+    }
+
+    if (entitiesFilter.hasAnyFilter()) {
+        let totalDisplayCount = 0;
+        for (let idx = 0; idx < total; idx++) {
+            const type = entities[idx].type;
+            if (type === 'character' || type === 'group') {
+                totalDisplayCount++;
+            }
+        }
+        const hidden = (characters.length + groups.length) - totalDisplayCount;
+        if (hidden > 0) {
+            const hiddenBlock = await getHiddenBlock(hidden);
+            if (renderSeq !== characterPageRenderSeq) return;
+            targetListEl.append(...hiddenBlock.get());
+        }
+    }
+}
+
+let personaConnectionsDirty = false;
+
 /**
  * Prints the global character list, optionally doing a full refresh of the list
  * Use this function whenever the reprinting of the character list is the primary focus, otherwise using `printCharactersDebounced` is preferred for a cleaner, non-blocking experience.
  *
- * The printing will also always reprint all filter options of the global list, to keep them up to date.
+ * Tag filters and editor tag lists are refreshed on full refreshes or whenever tag/entity state changes.
  *
  * @param {boolean} fullRefresh - If true, the list is fully refreshed and the navigation is being reset
  */
 export async function printCharacters(fullRefresh = false) {
-    const storageKey = 'Characters_PerPage';
-    const listId = '#rm_print_characters_block';
-
-    let currentScrollTop = $(listId).scrollTop();
+    const listEl = document.getElementById('rm_print_characters_block');
+    const currentScrollTop = fullRefresh ? 0 : (listEl?.scrollTop ?? 0);
 
     if (fullRefresh) {
         saveCharactersPage = 0;
-        currentScrollTop = 0;
         await delay(1);
     }
 
-    // Before printing the personas, we check if we should enable/disable search sorting
+    // Before printing the characters, we check if we should enable/disable search sorting
     verifyCharactersSearchSortRule();
 
-    // We are actually always reprinting filters, as it "doesn't hurt", and this way they are always up to date
-    printTagFilters(tag_filter_type.character);
-    printTagFilters(tag_filter_type.group_members_list);
-    printTagFilters(tag_filter_type.group_candidates_list);
+    // Only rebuild tag filter bars and edit-window tag lists when tag/entity state changed or on full refresh.
+    // Note: applyTagsOnGroupSelect() already prints group_candidates_list and group_members_list filters.
+    const tagFiltersSignature = getTagFiltersSignature();
+    if (fullRefresh || tagFiltersSignature !== lastTagFiltersSignature) {
+        lastTagFiltersSignature = tagFiltersSignature;
+        tagDefinitionsEpoch++;
+        printTagFilters(tag_filter_type.character);
+        applyTagsOnCharacterSelect();
+        applyTagsOnGroupSelect();
+    }
 
-    // We are also always reprinting the lists on character/group edit window, as these ones doesn't get updated otherwise
-    applyTagsOnCharacterSelect();
-    applyTagsOnGroupSelect();
+    if (characterCardPool.size > 0) {
+        const liveAvatars = new Set();
+        for (let i = 0; i < characters.length; i++) {
+            const avatar = characters[i]?.avatar;
+            if (avatar !== undefined) liveAvatars.add(avatar);
+        }
+        for (const key of characterCardPool.keys()) {
+            if (!liveAvatars.has(key)) {
+                characterCardPool.delete(key);
+            }
+        }
+    }
 
     const entities = getEntitiesList({ doFilter: true });
-
-    const pageSize = Number(accountStorage.getItem(storageKey)) || per_page_default;
-    const sizeChangerOptions = [10, 25, 50, 100, 250, 500, 1000];
-    $('#rm_print_characters_pagination').pagination({
-        dataSource: entities,
-        pageSize,
-        pageRange: 1,
-        pageNumber: saveCharactersPage || 1,
-        position: 'top',
-        showPageNumbers: false,
-        showSizeChanger: true,
-        prevText: '<',
-        nextText: '>',
-        formatNavigator: PAGINATION_TEMPLATE,
-        formatSizeChanger: renderPaginationDropdown(pageSize, sizeChangerOptions),
-        showNavigator: true,
-        callback: async function (/** @type {Entity[]} */ data) {
-            $(listId).empty();
-            if (power_user.bogus_folders && isBogusFolderOpen()) {
-                $(listId).append(getBackBlock());
-            }
-            if (!data.length) {
-                const emptyBlock = await getEmptyBlock();
-                $(listId).append(emptyBlock);
-            }
-            let displayCount = 0;
-            for (const i of data) {
-                switch (i.type) {
-                    case 'character':
-                        $(listId).append(getCharacterBlock(i.item, i.id));
-                        displayCount++;
-                        break;
-                    case 'group':
-                        $(listId).append(getGroupBlock(i.item));
-                        displayCount++;
-                        break;
-                    case 'tag':
-                        $(listId).append(getTagBlock(i.item, i.entities, i.hidden, i.isUseless));
-                        break;
-                }
-            }
-
-            const hidden = (characters.length + groups.length) - displayCount;
-            if (hidden > 0 && entitiesFilter.hasAnyFilter()) {
-                const hiddenBlock = await getHiddenBlock(hidden);
-                $(listId).append(hiddenBlock);
-            }
-            localizePagination($('#rm_print_characters_pagination'));
-
-            eventSource.emit(event_types.CHARACTER_PAGE_LOADED);
-        },
-        afterSizeSelectorChange: function (e, size) {
-            accountStorage.setItem(storageKey, e.target.value);
-            paginationDropdownChangeHandler(e, size);
-        },
-        afterPaging: function (e) {
-            saveCharactersPage = e;
-        },
-        afterRender: function () {
-            $(listId).scrollTop(currentScrollTop);
-        },
-    });
+    const pageSize = Number(accountStorage.getItem(CHARACTER_PAGE_SIZE_KEY)) || per_page_default;
+    characterPaginationState.entities = entities;
+    characterPaginationState.perPage = pageSize;
+    renderCharacterPage(saveCharactersPage || 1, currentScrollTop);
 
     favsToHotswap();
-    updatePersonaConnectionsAvatarList();
+    if (fullRefresh || isPersonaPanelOpen()) {
+        personaConnectionsDirty = false;
+        updatePersonaConnectionsAvatarList();
+    } else {
+        personaConnectionsDirty = true;
+    }
 }
 
 /** Checks the state of the current search, and adds/removes the search sorting option accordingly */
 function verifyCharactersSearchSortRule() {
     const searchTerm = entitiesFilter.getFilterData(FILTER_TYPES.SEARCH);
-    const searchOption = $('#character_sort_order option[data-field="search"]');
-    const selector = $('#character_sort_order');
-    const isHidden = searchOption.attr('hidden') !== undefined;
+    const selector = /** @type {HTMLSelectElement|null} */ (document.getElementById('character_sort_order'));
+    const searchOption = /** @type {HTMLOptionElement|null} */ (selector?.querySelector('option[data-field="search"]'));
+    if (!selector || !searchOption) return;
+
+    const isHidden = searchOption.hasAttribute('hidden');
 
     // If we have a search term, we are displaying the sorting option for it
     if (searchTerm && isHidden) {
-        searchOption.removeAttr('hidden');
-        searchOption.prop('selected', true);
-        flashHighlight(selector);
+        searchOption.removeAttribute('hidden');
+        searchOption.selected = true;
+        flashHighlight($(selector));
     }
     // If search got cleared, we make sure to hide the option and go back to the one before
     if (!searchTerm && !isHidden) {
-        searchOption.attr('hidden', '');
-        $(`#character_sort_order option[data-order="${power_user.sort_order}"][data-field="${power_user.sort_field}"]`).prop('selected', true);
+        searchOption.setAttribute('hidden', '');
+        const prevOption = /** @type {HTMLOptionElement|null} */ (selector.querySelector(`option[data-order="${power_user.sort_order}"][data-field="${power_user.sort_field}"]`));
+        if (prevOption) {
+            prevOption.selected = true;
+        }
     }
 }
 
@@ -11690,6 +12006,7 @@ async function read_avatar_load(input) {
         const thumbnailUrl = getThumbnailUrl('avatar', avatarKey);
         await fetch(thumbnailUrl, { method: 'GET', cache: 'reload' });
         await fetch(`/characters/${avatarKey}`, { method: 'GET', cache: 'reload' });
+        characterCardPool.delete(avatarKey);
 
         // Refresh all visible avatar images that use this thumbnail URL
         // This handles messages, character list, and any other place using the thumbnail
@@ -11719,52 +12036,88 @@ export function getThumbnailUrl(type, file, t = false) {
 }
 
 export function buildAvatarList(block, entities, { templateId = 'inline_avatar_template', empty = true, interactable = false, highlightFavs = true } = {}) {
-    if (empty) {
-        block.empty();
+    const $block = $(block);
+    const baseTemplate = document.querySelector(`#${templateId} .avatar`);
+    if (!baseTemplate || !entities.length) {
+        if (empty) {
+            $block.empty();
+        }
+        return;
     }
+
+    const fragment = document.createDocumentFragment();
 
     for (const entity of entities) {
         const id = entity.id;
 
         // Populate the template
-        const avatarTemplate = $(`#${templateId} .avatar`).clone();
+        const avatarEl = /** @type {HTMLElement} */ (baseTemplate.cloneNode(true));
+        const imgEl = avatarEl.querySelector('img');
 
-        let this_avatar = default_avatar;
-        if (entity.item.avatar !== undefined && entity.item.avatar != 'none') {
-            this_avatar = getThumbnailUrl('avatar', entity.item.avatar);
-        }
-
-        avatarTemplate.attr('data-type', entity.type);
-        avatarTemplate.attr('data-chid', id);
-        avatarTemplate.find('img').attr('src', this_avatar).attr('alt', entity.item.name);
-        avatarTemplate.attr('title', `[Character] ${entity.item.name}\nFile: ${entity.item.avatar}`);
+        avatarEl.setAttribute('data-type', entity.type);
         if (highlightFavs) {
-            avatarTemplate.toggleClass('is_fav', entity.item.fav || entity.item.fav == 'true');
-            avatarTemplate.find('.ch_fav').val(entity.item.fav);
+            avatarEl.classList.toggle('is_fav', Boolean(entity.item.fav || entity.item.fav == 'true'));
+            const favInput = /** @type {HTMLInputElement|null} */ (avatarEl.querySelector('.ch_fav'));
+            if (favInput) {
+                favInput.value = String(entity.item.fav ?? '');
+            }
         }
 
         // If this is a group, we need to hack slightly. We still want to keep most of the css classes and layout, but use a group avatar instead.
         if (entity.type === 'group') {
             const grpTemplate = getGroupAvatar(entity.item);
-
-            avatarTemplate.addClass(grpTemplate.attr('class'));
-            avatarTemplate.empty();
-            avatarTemplate.append(grpTemplate.children());
-            avatarTemplate.attr({ 'data-grid': id, 'data-chid': null });
-            avatarTemplate.attr('title', `[Group] ${entity.item.name}`);
+            const grpClass = grpTemplate.attr('class');
+            if (grpClass) {
+                const classNames = grpClass.trim().split(/\s+/).filter(Boolean);
+                if (classNames.length) {
+                    avatarEl.classList.add(...classNames);
+                }
+            }
+            avatarEl.replaceChildren(...grpTemplate.children().get());
+            avatarEl.setAttribute('data-grid', String(id));
+            avatarEl.removeAttribute('data-chid');
+            avatarEl.setAttribute('title', `[Group] ${entity.item.name}`);
         } else if (entity.type === 'persona') {
-            avatarTemplate.attr({ 'data-pid': id, 'data-chid': null });
-            avatarTemplate.find('img').attr('src', getThumbnailUrl('persona', entity.item.avatar));
-            avatarTemplate.attr('title', `[Persona] ${entity.item.name}\nFile: ${entity.item.avatar}`);
+            avatarEl.setAttribute('data-pid', String(id));
+            avatarEl.removeAttribute('data-chid');
+            if (imgEl) {
+                imgEl.setAttribute('src', getThumbnailUrl('persona', entity.item.avatar));
+                imgEl.setAttribute('alt', entity.item.name ?? '');
+            }
+            avatarEl.setAttribute('title', `[Persona] ${entity.item.name}\nFile: ${entity.item.avatar}`);
+        } else {
+            let this_avatar = default_avatar;
+            if (entity.item.avatar !== undefined && entity.item.avatar != 'none') {
+                this_avatar = getThumbnailUrl('avatar', entity.item.avatar);
+            }
+            avatarEl.setAttribute('data-chid', String(id));
+            if (imgEl) {
+                imgEl.setAttribute('src', this_avatar);
+                imgEl.setAttribute('alt', entity.item.name ?? '');
+            }
+            avatarEl.setAttribute('title', `[Character] ${entity.item.name}\nFile: ${entity.item.avatar}`);
         }
 
         if (interactable) {
-            avatarTemplate.addClass(INTERACTABLE_CONTROL_CLASS);
-            avatarTemplate.toggleClass('character_select', entity.type === 'character');
-            avatarTemplate.toggleClass('group_select', entity.type === 'group');
+            avatarEl.classList.add(INTERACTABLE_CONTROL_CLASS);
+            avatarEl.classList.toggle('character_select', entity.type === 'character');
+            avatarEl.classList.toggle('group_select', entity.type === 'group');
         }
 
-        block.append(avatarTemplate);
+        fragment.appendChild(avatarEl);
+    }
+
+    if ($block.length === 1) {
+        if (empty) {
+            $block[0].replaceChildren(fragment);
+        } else {
+            $block[0].appendChild(fragment);
+        }
+    } else {
+        if (empty) {
+            $block.empty();
+        }
+        $block.append(fragment);
     }
 }
 
@@ -12973,7 +13326,9 @@ export function select_rm_info(type, charId, previousCharId = null) {
                 const perPage = Number(accountStorage.getItem('Characters_PerPage')) || per_page_default;
                 const page = Math.floor(charIndex / perPage) + 1;
                 const selector = `#rm_print_characters_block [title*="${avatarFileName}"]`;
-                $('#rm_print_characters_pagination').pagination('go', page);
+                characterPaginationState.entities = charData;
+                characterPaginationState.perPage = perPage;
+                renderCharacterPage(page);
 
                 waitUntilCondition(() => document.querySelector(selector) !== null).then(() => {
                     const element = $(selector).parent();
@@ -13004,7 +13359,9 @@ export function select_rm_info(type, charId, previousCharId = null) {
 
             const perPage = Number(accountStorage.getItem('Characters_PerPage')) || per_page_default;
             const page = Math.floor(charIndex / perPage) + 1;
-            $('#rm_print_characters_pagination').pagination('go', page);
+            characterPaginationState.entities = charData;
+            characterPaginationState.perPage = perPage;
+            renderCharacterPage(page);
             const selector = `#rm_print_characters_block [grid="${charId}"]`;
             try {
                 waitUntilCondition(() => document.querySelector(selector) !== null).then(() => {
@@ -13028,6 +13385,22 @@ export function select_rm_info(type, charId, previousCharId = null) {
 }
 
 /**
+ * Opens the shared character create/edit right menu shell and resets shared controls.
+ * @param {'create'|'character_edit'} targetMenuType Target menu type
+ * @param {object} [options] Options for the switch
+ * @param {boolean} [options.switchMenu=true] Whether to switch the menu
+ */
+function openCharacterEditorMenu(targetMenuType, { switchMenu = true } = {}) {
+    if (switchMenu) {
+        setMenuType(targetMenuType);
+        selectRightMenuWithAnimation('rm_ch_create_block');
+    }
+    $('#delete_button_div').css('display', 'none');
+    $('#character_import_button').css('display', '');
+    $('#avatar_div').css('display', 'flex');
+}
+
+/**
  * Selects the right menu for displaying the character editor.
  * @param {string} chid Character array index
  * @param {object} [param1] Options for the switch
@@ -13035,15 +13408,13 @@ export function select_rm_info(type, charId, previousCharId = null) {
  */
 export function select_selected_character(chid, { switchMenu = true } = {}) {
     //character select
-    //console.log('select_selected_character() -- starting with input of -- ' + chid + ' (name:' + characters[chid].name + ')');
-    select_rm_create({ switchMenu });
-    switchMenu && setMenuType('character_edit');
+    const character = characters[chid];
+    openCharacterEditorMenu('character_edit', { switchMenu });
     $('#delete_button').css('display', 'flex');
     $('#export_button').css('display', 'flex');
 
     //create text poles
     $('#rm_button_back').css('display', 'none');
-    //$("#character_import_button").css("display", "none");
     $('#create_button').attr('value', 'Save');              // what is the use case for this?
     $('#dupe_button').show();
     $('#create_button_label').css('display', 'none');
@@ -13054,42 +13425,42 @@ export function select_selected_character(chid, { switchMenu = true } = {}) {
 
     // Don't update the navbar name if we're peeking the group member defs
     if (!selected_group) {
-        $('#rm_button_selected_ch').children('h2').text(characters[chid].name);
+        $('#rm_button_selected_ch').children('h2').text(character.name);
     }
 
     $('#add_avatar_button').val('');
 
-    $('#character_popup-button-h3').text(characters[chid].name);
-    $('#character_name_pole').val(characters[chid].name);
-    $('#description_textarea').val(characters[chid].description);
-    $('#character_world').val(characters[chid].data?.extensions?.world || '');
-    $('#creator_notes_textarea').val(characters[chid].data?.creator_notes || characters[chid].creatorcomment);
-    $('#creator_notes_spoiler').html(formatCreatorNotes(characters[chid].data?.creator_notes || characters[chid].creatorcomment, characters[chid].avatar));
-    $('#character_version_textarea').val(characters[chid].data?.character_version || '');
-    $('#system_prompt_textarea').val(characters[chid].data?.system_prompt || '');
-    $('#post_history_instructions_textarea').val(characters[chid].data?.post_history_instructions || '');
-    $('#tags_textarea').val(Array.isArray(characters[chid].data?.tags) ? characters[chid].data.tags.join(', ') : '');
-    $('#creator_textarea').val(characters[chid].data?.creator);
-    $('#character_version_textarea').val(characters[chid].data?.character_version || '');
-    $('#personality_textarea').val(characters[chid].personality);
-    $('#firstmessage_textarea').val(characters[chid].first_mes);
+    $('#character_popup-button-h3').text(character.name);
+    $('#character_name_pole').val(character.name);
+    $('#description_textarea').val(character.description);
+    $('#character_world').val(character.data?.extensions?.world || '');
+    const creatorNotes = character.data?.creator_notes || character.creatorcomment;
+    $('#creator_notes_textarea').val(creatorNotes);
+    $('#creator_notes_spoiler').html(formatCreatorNotes(creatorNotes, character.avatar));
+    $('#character_version_textarea').val(character.data?.character_version || '');
+    $('#system_prompt_textarea').val(character.data?.system_prompt || '');
+    $('#post_history_instructions_textarea').val(character.data?.post_history_instructions || '');
+    $('#tags_textarea').val(Array.isArray(character.data?.tags) ? character.data.tags.join(', ') : '');
+    $('#creator_textarea').val(character.data?.creator);
+    $('#personality_textarea').val(character.personality);
+    $('#firstmessage_textarea').val(character.first_mes);
     animateCharacterEditorTextIn();
-    $('#scenario_pole').val(characters[chid].scenario);
-    $('#depth_prompt_prompt').val(characters[chid].data?.extensions?.depth_prompt?.prompt ?? '');
-    $('#depth_prompt_depth').val(characters[chid].data?.extensions?.depth_prompt?.depth ?? depth_prompt_depth_default);
-    $('#depth_prompt_role').val(characters[chid].data?.extensions?.depth_prompt?.role ?? depth_prompt_role_default);
-    $('#talkativeness_slider').val(characters[chid].talkativeness || talkativeness_default);
-    $('#mes_example_textarea').val(characters[chid].mes_example);
-    $('#selected_chat_pole').val(characters[chid].chat);
-    $('#create_date_pole').val(timestampToMoment(characters[chid].create_date).toISOString());
-    $('#avatar_url_pole').val(characters[chid].avatar);
-    $('#chat_import_avatar_url').val(characters[chid].avatar);
-    $('#chat_import_character_name').val(characters[chid].name);
-    $('#character_json_data').val(characters[chid].json_data);
+    $('#scenario_pole').val(character.scenario);
+    $('#depth_prompt_prompt').val(character.data?.extensions?.depth_prompt?.prompt ?? '');
+    $('#depth_prompt_depth').val(character.data?.extensions?.depth_prompt?.depth ?? depth_prompt_depth_default);
+    $('#depth_prompt_role').val(character.data?.extensions?.depth_prompt?.role ?? depth_prompt_role_default);
+    $('#talkativeness_slider').val(character.talkativeness || talkativeness_default);
+    $('#mes_example_textarea').val(character.mes_example);
+    $('#selected_chat_pole').val(character.chat);
+    $('#create_date_pole').val(timestampToMoment(character.create_date).toISOString());
+    $('#avatar_url_pole').val(character.avatar);
+    $('#chat_import_avatar_url').val(character.avatar);
+    $('#chat_import_character_name').val(character.name);
+    $('#character_json_data').val(character.json_data);
 
-    updateFavButtonState(characters[chid].fav || characters[chid].fav == 'true');
+    updateFavButtonState(character.fav || character.fav == 'true');
 
-    const avatarUrl = characters[chid].avatar != 'none' ? getThumbnailUrl('avatar', characters[chid].avatar) : default_avatar;
+    const avatarUrl = character.avatar != 'none' ? getThumbnailUrl('avatar', character.avatar) : default_avatar;
     bindAvatarImageFailureHandling(document.getElementById('avatar_load_preview'));
     $('#avatar_load_preview').attr('src', avatarUrl);
     $('.open_alternate_greetings').data('chid', chid);
@@ -13097,8 +13468,7 @@ export function select_selected_character(chid, { switchMenu = true } = {}) {
     setWorldInfoButtonClass(chid);
     checkEmbeddedWorld(chid);
 
-    $('#name_div').removeClass('displayBlock');
-    $('#name_div').addClass('displayNone');
+    $('#name_div').removeClass('displayBlock').addClass('displayNone');
     $('#renameCharButton').css('display', '');
 
     $('#form_create').attr('actiontype', 'editcharacter');
@@ -13124,7 +13494,7 @@ export function select_selected_character(chid, { switchMenu = true } = {}) {
  */
 function select_rm_create({ switchMenu = true } = {}) {
     resetCharacterEditorTextFade();
-    switchMenu && setMenuType('create');
+    openCharacterEditorMenu('create', { switchMenu });
 
     //console.log('select_rm_Create() -- selected button: '+selected_button);
     if (selected_button == 'create' && create_save.avatar) {
@@ -13133,10 +13503,7 @@ function select_rm_create({ switchMenu = true } = {}) {
         read_avatar_load(addAvatarInput);
     }
 
-    switchMenu && selectRightMenuWithAnimation('rm_ch_create_block');
-
     $('#set_chat_character_settings').hide();
-    $('#delete_button_div').css('display', 'none');
     $('#delete_button').css('display', 'none');
     $('#export_button').css('display', 'none');
     $('#create_button_label').css('display', '');
@@ -13146,7 +13513,6 @@ function select_rm_create({ switchMenu = true } = {}) {
 
     //create text poles
     $('#rm_button_back').css('display', '');
-    $('#character_import_button').css('display', '');
     $('#character_popup-button-h3').text('Create character');
     $('#character_name_pole').val(create_save.name);
     $('#description_textarea').val(create_save.description);
@@ -13167,11 +13533,9 @@ function select_rm_create({ switchMenu = true } = {}) {
     $('#depth_prompt_role').val(create_save.depth_prompt_role);
     $('#mes_example_textarea').val(create_save.mes_example);
     $('#character_json_data').val('');
-    $('#avatar_div').css('display', 'flex');
     $('#avatar_load_preview').attr('src', default_avatar);
     $('#renameCharButton').css('display', 'none');
-    $('#name_div').removeClass('displayNone');
-    $('#name_div').addClass('displayBlock');
+    $('#name_div').removeClass('displayNone').addClass('displayBlock');
     $('.open_alternate_greetings').data('chid', -1);
     $('#set_character_world').data('chid', -1);
     setWorldInfoButtonClass(undefined, !!create_save.world);
@@ -14196,6 +14560,9 @@ export async function createOrEditCharacter(e, { expectedAvatar = null } = {}) {
             }
 
             await getOneCharacter(avatarUrl);
+            if (rawFile instanceof File && rawFile.size > 0) {
+                characterCardPool.delete(avatarUrl);
+            }
             favsToHotswap(); // Update fav state
 
             // Refresh the hidden card JSON. After a rename the stored form JSON no
@@ -14886,6 +15253,7 @@ async function importCharacter(file, { preserveFileName = '', importTags = false
             // Refresh existing thumbnail
             if (exists && this_chid !== undefined) {
                 await fetch(getThumbnailUrl('avatar', avatarFileName), { cache: 'reload' });
+                characterCardPool.delete(avatarFileName);
             }
 
             $('#character_search_bar').val('').trigger('input');
@@ -15112,10 +15480,10 @@ export async function updateRemoteChatName(characterId, newName) {
 
 function doCharListDisplaySwitch() {
     cancelActiveCharacterImageAnimation();
-    const characterPanelLayoutTransition = beginCharacterPanelLayoutTransition();
     power_user.charListGrid = !power_user.charListGrid;
+    applyLayoutPlusPlusPanelWidths({ charListGrid: power_user.charListGrid });
+    const characterPanelLayoutTransition = beginCharacterPanelLayoutTransition();
     document.body.classList.toggle('charListGrid', power_user.charListGrid);
-    applyLayoutPlusPlusPanelWidths();
     commitLeftTabLayoutTransition();
     saveSettingsDebounced();
     setTimeout(() => endLeftTabLayoutTransition(characterPanelLayoutTransition), getAnimationDuration());
@@ -15295,11 +15663,17 @@ function getLeftTabMotionTarget(drawer) {
     if (!inner) {
         inner = document.createElement('div');
         inner.className = 'left-tab-motion-inner';
-        while (drawer.firstChild) {
-            inner.appendChild(drawer.firstChild);
+        let child = drawer.firstChild;
+        while (child) {
+            const next = child.nextSibling;
+            if (!(child instanceof Element && child.classList.contains('layout-plus-plus-panel-resize-handle'))) {
+                inner.appendChild(child);
+            }
+            child = next;
         }
         drawer.appendChild(inner);
     }
+    drawer.classList.add('left-tab-has-motion-inner');
     return inner;
 }
 
@@ -15340,11 +15714,13 @@ function beginLeftTabLayoutTransition(duration, easing, { includeCharacterPanel 
             // The character grid is a layout-heavy surface. Keep its final
             // width stable and animate only the panel's compositor transform;
             // animating width here would reflow the grid on every frame.
-            ? [{ element: document.getElementById('right-nav-panel'), animateWidth: false, centerWhenNarrower: false }]
+            ? [{ element: document.getElementById('right-nav-panel'), translateOnly: false }]
             : []),
-        { element: document.getElementById('chat'), animateWidth: false, centerWhenNarrower: false },
-        { element: document.getElementById('chat_workspace_tabs'), animateWidth: true, centerWhenNarrower: false },
-        { element: document.getElementById('send_form'), animateWidth: true, centerWhenNarrower: true },
+        { element: document.getElementById('chat'), translateOnly: false },
+        // Tabs are left-aligned fixed-width items: translate-only keeps labels
+        // unstretched and avoids per-frame width reflow or scrollbar popping.
+        { element: document.getElementById('chat_workspace_tabs'), translateOnly: true },
+        { element: document.getElementById('send_form'), translateOnly: false },
     ].filter(target => target.element);
     const startRects = new Map(layoutTargets.map(target => [target.element, target.element.getBoundingClientRect()]));
 
@@ -15359,13 +15735,9 @@ function beginLeftTabLayoutTransition(duration, easing, { includeCharacterPanel 
 
     if (!body.classList.contains('layout-plus-plus') || !duration || !layoutTargets.length) {
         body.classList.remove('left-tab-layout-transitioning');
-        body.style.removeProperty('--left-tab-transition-duration');
-        body.style.removeProperty('--left-tab-transition-easing');
         return generation;
     }
 
-    body.style.setProperty('--left-tab-transition-duration', `${duration}ms`);
-    body.style.setProperty('--left-tab-transition-easing', easing);
     body.classList.add('left-tab-layout-transitioning');
 
     const measureFinalLayout = () => {
@@ -15375,34 +15747,30 @@ function beginLeftTabLayoutTransition(duration, easing, { includeCharacterPanel 
         pendingLeftTabLayoutTransition = null;
         syncLayoutPlusPlusBodyClasses();
 
+        // Batch all geometry reads before mutating styles/animations to avoid interleaved layout thrashing
+        const measuredTargets = layoutTargets.map(target => ({
+            ...target,
+            startRect: startRects.get(target.element),
+            endRect: target.element.getBoundingClientRect(),
+        }));
+
         const animations = [];
-        for (const { element, animateWidth, centerWhenNarrower } of layoutTargets) {
-            const startRect = startRects.get(element);
-            const endRect = element.getBoundingClientRect();
+        for (const { element, translateOnly, startRect, endRect } of measuredTargets) {
             const translateX = startRect.left - endRect.left;
             const scaleX = endRect.width ? startRect.width / endRect.width : 1;
-            const widthChanged = Math.abs(startRect.width - endRect.width) >= 0.5;
+            const widthChanged = !translateOnly && Math.abs(startRect.width - endRect.width) >= 0.5;
             if (Math.abs(translateX) < 0.5 && !widthChanged) {
                 continue;
             }
 
-            // Animate each visible surface from its own measured geometry. In
-            // particular, a max-width chat often does not resize when the shell
-            // does, so scaling #sheld would distort messages that never moved.
+            // Animate each visible surface strictly on the compositor (transform only)
+            // so opening/closing side panels causes zero per-frame layout reflow.
             element.style.transformOrigin = 'left top';
-            element.style.willChange = animateWidth ? 'transform, width' : 'transform';
-            // Tabs and the composer are small enough to animate their actual
-            // widths. Keeping their contents at natural scale makes their edges
-            // track the panel without stretching controls or scroll positions.
-            // #send_form has auto horizontal margins, so a temporary pixel width
-            // would otherwise center it and move its unaffected left edge.
-            const widthTranslateX = centerWhenNarrower && startRect.width < endRect.width
-                ? translateX - ((endRect.width - startRect.width) / 2)
-                : translateX;
-            const keyframes = animateWidth
+            element.style.willChange = 'transform';
+            const keyframes = translateOnly || !widthChanged
                 ? [
-                    { transform: `translate3d(${widthTranslateX}px, 0, 0)`, width: `${startRect.width}px` },
-                    { transform: 'translate3d(0, 0, 0)', width: `${endRect.width}px` },
+                    { transform: `translate3d(${translateX}px, 0, 0)` },
+                    { transform: 'translate3d(0, 0, 0)' },
                 ]
                 : [
                     { transform: `translate3d(${translateX}px, 0, 0) scaleX(${scaleX})` },
@@ -15471,8 +15839,6 @@ function endLeftTabLayoutTransition(generation) {
         element?.style.removeProperty('will-change');
     }
     document.body.classList.remove('left-tab-layout-transitioning');
-    document.body.style.removeProperty('--left-tab-transition-duration');
-    document.body.style.removeProperty('--left-tab-transition-easing');
 }
 
 /**
@@ -15626,7 +15992,7 @@ function finishLeftTabDrawerAnimation(drawer) {
         leftTabDrawerAnimations.delete(drawer);
     }
 
-    const motion = getLeftTabMotionTarget(drawer);
+    const motion = current.motion || getLeftTabMotionTarget(drawer);
     motion.style.removeProperty('will-change');
     motion.style.removeProperty('backdrop-filter');
     clearLeftTabDrawerState(drawer, current.open);
@@ -15645,22 +16011,27 @@ async function animateLeftTabDrawer(drawer, open, duration) {
     const motion = getLeftTabMotionTarget(drawer);
     finishLeftTabDrawerAnimation(drawer);
 
+    const layoutPlusPlus = document.body.classList.contains('layout-plus-plus');
+    const isSideMounted = isSideMountedLeftTabDrawer(drawer);
     let closingWidth = 0;
+    let navBarWidth = 0;
     if (open) {
         drawer.classList.remove('left-tab-closing');
         drawer.classList.add('left-tab-opening');
         drawer.style.removeProperty('--left-tab-closing-width');
         drawer.classList.replace('closedDrawer', 'openDrawer');
     } else {
-        drawer.classList.remove('left-tab-opening');
-        // Measure while the panel is still fully laid out. The frozen width
-        // stops the Layout++ chat from squeezing it, and the pixel figure
-        // drives the close keyframes: pure-px values interpolate everywhere,
-        // while calc(percentage + px) forms fail on Firefox.
-        if (isSideMountedLeftTabDrawer(drawer)) {
+        // Measure while the panel is still fully laid out and before mutating
+        // its classes. The frozen width stops the Layout++ chat from squeezing
+        // it, and pure-px values interpolate reliably across browsers.
+        if (isSideMounted) {
             closingWidth = drawer.getBoundingClientRect().width;
+            if (layoutPlusPlus && drawer.id === 'right-nav-panel') {
+                navBarWidth = parseFloat(getComputedStyle(document.body).getPropertyValue('--nav-bar-width')) || 0;
+            }
         }
-        if (document.body.classList.contains('layout-plus-plus') && isSideMountedLeftTabDrawer(drawer)) {
+        drawer.classList.remove('left-tab-opening');
+        if (layoutPlusPlus && isSideMounted) {
             drawer.style.setProperty('--left-tab-closing-width', `${closingWidth}px`);
         } else {
             drawer.style.removeProperty('--left-tab-closing-width');
@@ -15670,7 +16041,7 @@ async function animateLeftTabDrawer(drawer, open, duration) {
 
     if (!duration || typeof drawer.animate !== 'function') {
         clearLeftTabDrawerState(drawer, open);
-        drawer.style.removeProperty('will-change');
+        motion.style.removeProperty('will-change');
         leftTabDrawerAnimations.delete(drawer);
         return true;
     }
@@ -15680,10 +16051,6 @@ async function animateLeftTabDrawer(drawer, open, duration) {
     // as centered dropdowns below the top bar, where a full-width slide would
     // fling the panel across the screen; they fall back to the generic
     // drift-and-fade below.
-    const layoutPlusPlus = document.body.classList.contains('layout-plus-plus');
-    const navBarWidth = layoutPlusPlus && drawer.id === 'right-nav-panel'
-        ? (parseFloat(getComputedStyle(document.body).getPropertyValue('--nav-bar-width')) || 0)
-        : 0;
     const sidePanelCloseTravel = !layoutPlusPlus
         ? null
         : drawer.id === 'left-nav-panel'
@@ -15732,13 +16099,12 @@ async function animateLeftTabDrawer(drawer, open, duration) {
         throw error;
     }
     motion.style.willChange = 'transform, opacity';
-    // Firefox also fails to sync backdrop-filter with the clip, and the panel
-    // is fading out anyway; drop the blur for the slide and restore it in
-    // cleanup.
-    if (!open && motion !== drawer) {
+    // Firefox fails to sync backdrop-filter with the clip window, and the
+    // panel is fading during the slide; drop the blur and restore on cleanup.
+    if (motion !== drawer) {
         motion.style.backdropFilter = 'none';
     }
-    const current = { animation, open };
+    const current = { animation, open, motion };
     leftTabDrawerAnimations.set(drawer, current);
 
     let completed = false;
@@ -15871,13 +16237,18 @@ export async function doNavbarIconClick() {
 
         if (targetDrawerID === 'right-nav-panel') {
             favsToHotswap();
-            $('#rm_print_characters_block').trigger('scroll');
+        } else if (targetDrawerID === 'PersonaManagement' && personaConnectionsDirty) {
+            personaConnectionsDirty = false;
+            updatePersonaConnectionsAvatarList();
         }
 
-        // Set the height of "autoSetHeight" textareas within the drawer to their scroll height
+        // Set the height of visible "autoSetHeight" textareas within the drawer to their scroll height
         if (!CSS.supports('field-sizing', 'content')) {
-            const textareas = $(this).closest('.drawer').find('.drawer-content textarea.autoSetHeight');
+            const textareas = drawer[0]?.querySelectorAll('textarea.autoSetHeight') ?? [];
             for (const textarea of textareas) {
+                if (/** @type {HTMLElement} */ (textarea).offsetParent === null) {
+                    continue;
+                }
                 await resetScrollHeight($(textarea));
             }
         }
@@ -15968,10 +16339,6 @@ API Settings: ${JSON.stringify(getSettingsContents[getSettingsContents.main_api 
 }
 
 function initCharacterSearch() {
-    const debouncedCharacterSearch = debounce((searchQuery) => {
-        entitiesFilter.setFilterData(FILTER_TYPES.SEARCH, searchQuery);
-    });
-
     const searchForm = $('#form_character_search_form');
     const searchInput = $('#character_search_bar');
     const searchButton = $('#rm_button_search');
@@ -15980,7 +16347,7 @@ function initCharacterSearch() {
 
     searchInput.on('input', function () {
         const searchQuery = String($(this).val());
-        debouncedCharacterSearch(searchQuery);
+        entitiesFilter.setFilterData(FILTER_TYPES.SEARCH, searchQuery);
     });
 
     searchButton.on('click', function () {
@@ -16104,7 +16471,10 @@ jQuery(async function () {
             selected_button = 'character_edit';
             select_selected_character(this_chid);
         }
-        $('#character_search_bar').val('').trigger('input');
+        const $searchBar = $('#character_search_bar');
+        if ($searchBar.val()) {
+            $searchBar.val('').trigger('input');
+        }
     });
 
     $(document).on('click', '.character_select', async function () {
@@ -17161,7 +17531,7 @@ jQuery(async function () {
                     drawer.classList.remove('openDrawer');
                     drawer.classList.add('closedDrawer');
                 }
-                        const closeDuration = Math.round(getAnimationDuration() * 0.8);
+                const closeDuration = Math.round(getAnimationDuration() * 0.8);
                 await closeLeftTabDrawers(topNavigationDrawers, closeDuration);
             }
         }

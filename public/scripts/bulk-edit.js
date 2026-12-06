@@ -74,6 +74,11 @@ async function onDeleteButtonClick() {
     await characterGroupOverlay.handleContextMenuDelete();
 }
 
+/** @type {Set<Element>} */
+const bulkSelectCheckboxes = new Set();
+/** @type {Set<Element>} */
+const bulkSelectDisabledCards = new Set();
+
 /**
  * Enables bulk selection by adding a checkbox next to each character.
  */
@@ -87,14 +92,18 @@ function enableBulkSelect() {
         checkbox.on('change', () => {
             // Do something when the checkbox is changed
         });
+        bulkSelectCheckboxes.add(checkbox[0]);
         $(el).prepend(checkbox);
     });
     $('#rm_print_characters_block.group_overlay_mode_select .bogus_folder_select, #rm_print_characters_block.group_overlay_mode_select .group_select')
-        .addClass('disabled');
+        .each((i, el) => {
+            el.classList.add('disabled');
+            bulkSelectDisabledCards.add(el);
+        });
 
     $('#rm_print_characters_block').addClass('bulk_select');
     // We also need to disable the default click event for the character_select divs
-    $(document).on('click', '.bulk_select_checkbox', function (event) {
+    $(document).off('click.bulkSelect', '.bulk_select_checkbox').on('click.bulkSelect', '.bulk_select_checkbox', function (event) {
         event.stopImmediatePropagation();
     });
 }
@@ -103,10 +112,19 @@ function enableBulkSelect() {
  * Disables bulk selection by removing the checkboxes.
  */
 function disableBulkSelect() {
+    for (const checkbox of bulkSelectCheckboxes) {
+        checkbox.remove();
+    }
+    bulkSelectCheckboxes.clear();
     $('.bulk_select_checkbox').remove();
-    $('#rm_print_characters_block.group_overlay_mode_select .bogus_folder_select, #rm_print_characters_block.group_overlay_mode_select .group_select')
+    for (const card of bulkSelectDisabledCards) {
+        card.classList.remove('disabled');
+    }
+    bulkSelectDisabledCards.clear();
+    $('#rm_print_characters_block .bogus_folder_select, #rm_print_characters_block .group_select')
         .removeClass('disabled');
     $('#rm_print_characters_block').removeClass('bulk_select');
+    $(document).off('click.bulkSelect', '.bulk_select_checkbox');
 }
 
 /**

@@ -50,6 +50,8 @@ let hasTriggerSelector = '';
 let siblingTriggerSelector = '';
 /** @type {WeakSet<Element>} */
 const scrollResetContainers = new WeakSet();
+/** @type {WeakSet<Element>} */
+let initializedPooledCards = new WeakSet();
 
 /**
  * Splits a selector list on top-level commas (outside parentheses).
@@ -158,18 +160,44 @@ function getChangedClassTokens(oldClass, newClass) {
 }
 
 /**
- * Checks whether any ancestor of an element is in the given set.
+ * Checks whether any ancestor of an element is in the given set, caching by parentElement.
  * @param {Element} el
  * @param {Set<Element>} set
+ * @param {Map<Element, boolean>} cache
  * @returns {boolean}
  */
-function hasAncestorInSet(el, set) {
-    let ancestor = el.parentElement;
+function hasAncestorInSet(el, set, cache) {
+    const firstParent = el.parentElement;
+    if (!firstParent) return false;
+    const cached = cache.get(firstParent);
+    if (cached !== undefined) return cached;
+    let ancestor = firstParent;
+    let found = false;
     while (ancestor) {
-        if (set.has(ancestor)) return true;
+        if (set.has(ancestor)) {
+            found = true;
+            break;
+        }
         ancestor = ancestor.parentElement;
     }
-    return false;
+    cache.set(firstParent, found);
+    return found;
+}
+
+/**
+ * Checks whether an element's parent chain has 'disabled' or 'not_focusable', caching by parentElement.
+ * @param {Element} el
+ * @param {Map<Element, boolean>} cache
+ * @returns {boolean}
+ */
+function hasDisabledOrNotFocusableParentCached(el, cache) {
+    const firstParent = el.parentElement;
+    if (!firstParent) return false;
+    const cached = cache.get(firstParent);
+    if (cached !== undefined) return cached;
+    const disabled = hasDisabledOrNotFocusableAncestor(firstParent);
+    cache.set(firstParent, disabled);
+    return disabled;
 }
 
 /**
@@ -213,14 +241,35 @@ const observer = new MutationObserver(mutations => {
         }
     }
 
+    /** @type {Map<Element, boolean>} */
+    const parentDisabledCache = new Map();
+    /** @type {Set<Element>} */
+    const toProcessAdded = new Set();
+
     for (const node of addedElements) {
+        if (!node.isConnected) continue;
+        if (!classMutations.has(node) && initializedPooledCards.has(node)) {
+            const cl = node.classList;
+            const isDisabled = cl.contains(NOT_FOCUSABLE_CONTROL_CLASS)
+                || cl.contains(DISABLED_CONTROL_CLASS)
+                || hasDisabledOrNotFocusableParentCached(node, parentDisabledCache);
+            if (!isDisabled) {
+                continue;
+            }
+        }
+        toProcessAdded.add(node);
+    }
+
+    /** @type {Map<Element, boolean>} */
+    const parentAncestorCache = new Map();
+    for (const node of toProcessAdded) {
         classMutations.delete(node);
-        if (!node.isConnected || hasAncestorInSet(node, addedElements)) continue;
-        handleAddedElement(node);
+        if (hasAncestorInSet(node, toProcessAdded, parentAncestorCache)) continue;
+        handleAddedElement(node, parentDisabledCache);
     }
 
     for (const [target, oldClass] of classMutations) {
-        if (!target.isConnected || hasAncestorInSet(target, addedElements)) continue;
+        if (!target.isConnected || (toProcessAdded.size > 0 && hasAncestorInSet(target, toProcessAdded, parentAncestorCache))) continue;
         handleClassChange(target, oldClass);
     }
 });
@@ -228,12 +277,16 @@ const observer = new MutationObserver(mutations => {
 /**
  * Handles newly inserted elements and their subtrees.
  * @param {Element} node
+ * @param {Map<Element, boolean>} parentDisabledCache
  */
-function handleAddedElement(node) {
+function handleAddedElement(node, parentDisabledCache) {
+    const cl = node.classList;
+    const isPooledCard = cl.contains('character_select') || cl.contains('group_select') || cl.contains('bogus_folder_select') || cl.contains('avatar-container');
+
     if (isKeyboardInteractable(node)) {
         applyInteractableState(node, true);
     }
-    if (node.classList.contains('scroll-reset-container')) {
+    if (cl.contains('scroll-reset-container')) {
         applyScrollResetBehavior(node);
     }
     if (node.childElementCount > 0) {
@@ -245,6 +298,16 @@ function handleAddedElement(node) {
     }
     if (siblingTriggerSelector && node.parentElement && node.matches(siblingTriggerSelector)) {
         initializeInteractables(node.parentElement);
+    }
+    if (isPooledCard) {
+        const isDisabled = cl.contains(NOT_FOCUSABLE_CONTROL_CLASS)
+            || cl.contains(DISABLED_CONTROL_CLASS)
+            || hasDisabledOrNotFocusableParentCached(node, parentDisabledCache);
+        if (isDisabled) {
+            initializedPooledCards.delete(node);
+        } else {
+            initializedPooledCards.add(node);
+        }
     }
 }
 
@@ -261,7 +324,8 @@ function handleClassChange(target, oldClass) {
     if (!descendantTriggerClasses.has(INTERACTABLE_CONTROL_CLASS)
         && !siblingTriggerClasses.has(INTERACTABLE_CONTROL_CLASS)
         && !hasTriggerClasses.has(INTERACTABLE_CONTROL_CLASS)
-        && newClass === (oldClass ? `${oldClass} ${INTERACTABLE_CONTROL_CLASS}` : INTERACTABLE_CONTROL_CLASS)) {
+        && newClass === (oldClass ? `${oldClass} ${INTERACTABLE_CONTROL_CLASS}` : INTERACTABLE_CONTROL_CLASS)
+        && (target.hasAttribute('tabindex') || hasDisabledOrNotFocusableAncestor(target))) {
         return;
     }
 
@@ -306,19 +370,21 @@ function handleClassChange(target, oldClass) {
     }
 
     if (focusabilityChanged) {
+        initializedPooledCards.delete(target);
         if (target.classList.contains(INTERACTABLE_CONTROL_CLASS) || isKeyboardInteractable(target)) {
             applyInteractableState(target, true);
         }
         if (target.childElementCount > 0) {
             const descendants = target.querySelectorAll(`.${INTERACTABLE_CONTROL_CLASS}`);
             for (let i = 0; i < descendants.length; i++) {
+                initializedPooledCards.delete(descendants[i]);
                 applyInteractableState(descendants[i], true);
             }
         }
         return;
     }
 
-    if (!target.classList.contains(INTERACTABLE_CONTROL_CLASS) && isKeyboardInteractable(target)) {
+    if (isKeyboardInteractable(target) && (!target.classList.contains(INTERACTABLE_CONTROL_CLASS) || (!target.hasAttribute('tabindex') && !hasDisabledOrNotFocusableAncestor(target)))) {
         applyInteractableState(target, true);
     }
 }
@@ -335,6 +401,7 @@ function handleClassChange(target, oldClass) {
 export function registerInteractableType(interactableSelector, { disabledByDefault = false, notFocusableByDefault = false } = {}) {
     interactableSelectors.push(interactableSelector);
     rebuildInteractableSelectorCache();
+    initializedPooledCards = new WeakSet();
 
     const interactables = document.querySelectorAll(interactableSelector);
 

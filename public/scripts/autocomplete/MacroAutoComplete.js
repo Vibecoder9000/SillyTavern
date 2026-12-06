@@ -210,6 +210,9 @@ function hasMacroAttribute(element) {
     return value === null || value === '' || value === 'true';
 }
 
+/** @type {WeakSet<Element>} Pooled card subtrees already known to contain no [data-macros] inputs */
+const scannedNonMacroCards = new WeakSet();
+
 /**
  * Handles node changes from MutationObserver - checks for macro autocomplete attribute.
  *
@@ -218,6 +221,10 @@ function hasMacroAttribute(element) {
  */
 function handleNodeChange(node, checkChildren = true) {
     if (node.nodeType !== Node.ELEMENT_NODE || !(node instanceof Element)) {
+        return;
+    }
+
+    if (checkChildren && scannedNonMacroCards.has(node)) {
         return;
     }
 
@@ -234,6 +241,13 @@ function handleNodeChange(node, checkChildren = true) {
 
     // Check child elements - select all elements with the attribute (any value or no value)
     const children = node.querySelectorAll(`[${MACRO_AUTOCOMPLETE_ATTRIBUTE}]`);
+    if (children.length === 0) {
+        const cl = node.classList;
+        if (cl.contains('character_select') || cl.contains('group_select') || cl.contains('bogus_folder_select') || cl.contains('avatar-container')) {
+            scannedNonMacroCards.add(node);
+        }
+        return;
+    }
     for (const child of children) {
         if (hasMacroAttribute(child) && (child instanceof HTMLTextAreaElement || child instanceof HTMLInputElement)) {
             initializeElement(child);

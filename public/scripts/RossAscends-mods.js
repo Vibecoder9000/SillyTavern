@@ -11,7 +11,9 @@ import {
     active_character,
     setActiveGroup,
     setActiveCharacter,
-    getEntitiesList,
+    characterToEntity,
+    groupToEntity,
+    hiddenGroupIds,
     buildAvatarList,
     selectCharacterById,
     eventSource,
@@ -25,9 +27,10 @@ import {
 import {
     power_user,
     send_on_enter_options,
+    sortEntitiesList,
 } from './power-user.js';
 
-import { selected_group, is_group_generating, openGroupById } from './group-chats.js';
+import { groups, selected_group, is_group_generating, openGroupById, isValidImageUrl } from './group-chats.js';
 import { getTagKeyForEntity, applyTagsOnCharacterSelect } from './tags.js';
 import {
     SECRET_KEYS,
@@ -71,24 +74,61 @@ const countTokensShortDebounced = debounce(RA_CountCharTokens, debounce_timeout.
 const checkStatusDebounced = debounce(RA_checkOnlineStatus, debounce_timeout.short);
 
 const observer = new MutationObserver(function (mutations) {
-    mutations.forEach(function (mutation) {
-        if (!(mutation.target instanceof HTMLElement)) {
-            return;
+    let needsStatusCheck = false;
+    let needsTokenCount = false;
+    /** @type {Set<Element>|null} */
+    let mathScanTargets = null;
+    const chatEl = document.getElementById('chat');
+
+    for (let i = 0; i < mutations.length; i++) {
+        const mutation = mutations[i];
+        const target = mutation.target;
+        if (target.nodeType !== Node.ELEMENT_NODE || !(target instanceof HTMLElement)) {
+            continue;
         }
-        if (mutation.target.classList.contains('online_status_text')) {
-            checkStatusDebounced();
-        } else if (mutation.target.parentNode === SelectedCharacterTab) {
-            countTokensShortDebounced();
-        } else if (mutation.target.classList.contains('mes_text')) {
-            for (const element of mutation.target.getElementsByTagName('math')) {
-                element.childNodes.forEach(function (child) {
-                    if (child.nodeType === Node.TEXT_NODE) {
-                        child.textContent = '';
+        if (target.classList.contains('online_status_text')) {
+            needsStatusCheck = true;
+        } else if (target.parentNode === SelectedCharacterTab) {
+            needsTokenCount = true;
+        } else if (mutation.addedNodes.length > 0 && chatEl) {
+            if (target === chatEl) {
+                for (let j = 0; j < mutation.addedNodes.length; j++) {
+                    const addedNode = mutation.addedNodes[j];
+                    if (addedNode.nodeType === Node.ELEMENT_NODE && addedNode instanceof Element) {
+                        if (!mathScanTargets) {
+                            mathScanTargets = new Set();
+                        }
+                        mathScanTargets.add(addedNode);
                     }
-                });
+                }
+            } else if (target.childElementCount > 0 && chatEl.contains(target)) {
+                if (!mathScanTargets) {
+                    mathScanTargets = new Set();
+                }
+                mathScanTargets.add(target);
             }
         }
-    });
+    }
+
+    if (needsStatusCheck) {
+        checkStatusDebounced();
+    }
+    if (needsTokenCount) {
+        countTokensShortDebounced();
+    }
+    if (mathScanTargets) {
+        for (const scanRoot of mathScanTargets) {
+            const mathElements = scanRoot.getElementsByTagName('math');
+            for (let i = 0; i < mathElements.length; i++) {
+                const children = mathElements[i].childNodes;
+                for (let j = 0; j < children.length; j++) {
+                    if (children[j].nodeType === Node.TEXT_NODE) {
+                        children[j].textContent = '';
+                    }
+                }
+            }
+        }
+    }
 });
 
 observer.observe(document.documentElement, observerConfig);
@@ -352,20 +392,62 @@ async function RA_autoloadchat() {
     }
 }
 
+/** @type {string|null} */
+let lastHotswapSignature = null;
+
 export async function favsToHotswap() {
-    const entities = getEntitiesList({ doFilter: false });
     const container = $('#right-nav-panel .hotswap');
 
     // Hard limit is required because even if all hotswaps don't fit the screen, their images would still be loaded
     // 25 is roughly calculated as the maximum number of favs that can fit an ultrawide monitor with the default theme
     const FAVS_LIMIT = 25;
-    const favs = entities.filter(x => x.item.fav || x.item.fav == 'true').slice(0, FAVS_LIMIT);
+
+    const favEntities = [];
+    for (let i = 0; i < characters.length; i++) {
+        const c = characters[i];
+        if (c && (c.fav || c.fav == 'true')) {
+            favEntities.push(characterToEntity(c, i));
+        }
+    }
+    for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        if (g && !hiddenGroupIds.has(g.id) && (g.fav || g.fav == 'true')) {
+            favEntities.push(groupToEntity(g));
+        }
+    }
+
+    sortEntitiesList(favEntities, false);
+    const favs = favEntities.slice(0, FAVS_LIMIT);
 
     //helpful instruction message if no characters are favorited
-    if (favs.length == 0) {
-        container.html(`<small><span><i class="fa-solid fa-star"></i>&nbsp;${DOMPurify.sanitize(container.attr('no_favs'))}</span></small>`);
+    if (favs.length === 0) {
+        const noFavsAttr = container.attr('no_favs') ?? '';
+        const emptySignature = `EMPTY:${noFavsAttr}`;
+        if (lastHotswapSignature === emptySignature && container.children().length > 0) {
+            return;
+        }
+        lastHotswapSignature = emptySignature;
+        container.html(`<small><span><i class="fa-solid fa-star"></i>&nbsp;${DOMPurify.sanitize(noFavsAttr)}</span></small>`);
         return;
     }
+
+    const signatureParts = new Array(favs.length);
+    for (let i = 0; i < favs.length; i++) {
+        const entity = favs[i];
+        const item = entity.item;
+        if (entity.type === 'group') {
+            const avatarUrl = typeof item.avatar_url === 'string' ? item.avatar_url : '';
+            const memberKey = !isValidImageUrl(avatarUrl) && Array.isArray(item.members) ? item.members.join(',') : '';
+            signatureParts[i] = `g:${entity.id}:${avatarUrl}:${item.name ?? ''}:${memberKey}`;
+        } else {
+            signatureParts[i] = `c:${entity.id}:${item.avatar ?? ''}:${item.name ?? ''}`;
+        }
+    }
+    const signature = signatureParts.join('|');
+    if (lastHotswapSignature === signature && container.children().length > 0) {
+        return;
+    }
+    lastHotswapSignature = signature;
 
     buildAvatarList(container, favs, { interactable: true, highlightFavs: false });
 }

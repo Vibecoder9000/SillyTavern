@@ -87,7 +87,7 @@ import {
     getCurrentSandboxWorkspace,
     emitChatChanged,
 } from '../script.js';
-import { printTagList, createTagMapFromList, applyTagsOnCharacterSelect, tag_map, applyTagsOnGroupSelect, printTagFilters, tag_filter_type } from './tags.js';
+import { printTagList, createTagMapFromList, applyTagsOnCharacterSelect, tags, tag_map, applyTagsOnGroupSelect, printTagFilters, tag_filter_type, getTagMutationsEpoch } from './tags.js';
 import { FILTER_TYPES, FilterHelper } from './filters.js';
 import { isExternalMediaAllowed } from './chats.js';
 import { POPUP_TYPE, Popup, callGenericPopup } from './popup.js';
@@ -871,45 +871,207 @@ async function getGroups() {
 }
 
 /**
+ * Cached lookup maps of characters by avatar and name for O(1) group card/avatar rendering.
+ * @type {{ ref: Character[]|null, length: number, first: Character|undefined, last: Character|undefined, byAvatar: Map<string, { char: Character, index: number }>, byName: Map<string, { char: Character, index: number }> }}
+ */
+const characterLookupCache = {
+    ref: null,
+    length: -1,
+    first: undefined,
+    last: undefined,
+    byAvatar: new Map(),
+    byName: new Map(),
+};
+
+/**
+ * Rebuilds the cached character lookup maps from the current characters array.
+ */
+function rebuildCharacterLookupCache() {
+    const len = characters.length;
+    const byAvatar = new Map();
+    const byName = new Map();
+    for (let i = 0; i < len; i++) {
+        const char = characters[i];
+        if (!char) {
+            continue;
+        }
+        const entry = { char, index: i };
+        if (char.avatar !== undefined && !byAvatar.has(char.avatar)) {
+            byAvatar.set(char.avatar, entry);
+        }
+        if (char.name !== undefined && !byName.has(char.name)) {
+            byName.set(char.name, entry);
+        }
+    }
+    characterLookupCache.ref = characters;
+    characterLookupCache.length = len;
+    characterLookupCache.first = len > 0 ? characters[0] : undefined;
+    characterLookupCache.last = len > 0 ? characters[len - 1] : undefined;
+    characterLookupCache.byAvatar = byAvatar;
+    characterLookupCache.byName = byName;
+}
+
+/**
+ * Returns cached character lookup maps, rebuilding if the characters array changed.
+ * @returns {{ byAvatar: Map<string, { char: Character, index: number }>, byName: Map<string, { char: Character, index: number }> }}
+ */
+function getCharacterLookupMaps() {
+    const len = characters.length;
+    const first = len > 0 ? characters[0] : undefined;
+    const last = len > 0 ? characters[len - 1] : undefined;
+    if (characterLookupCache.ref !== characters || characterLookupCache.length !== len || characterLookupCache.first !== first || characterLookupCache.last !== last) {
+        rebuildCharacterLookupCache();
+    }
+    return characterLookupCache;
+}
+
+let cachedGroupListTemplate = null;
+const groupCardPool = new Map();
+
+/**
  * Gets a group UI block for the list.
  * @param {Group} group Group object
  * @returns {JQuery<HTMLElement>} jQuery element representing the group block
  */
 export function getGroupBlock(group) {
     let count = 0;
-    let namesList = [];
+    const namesList = [];
+    const memberAvatars = [];
 
-    // Build inline name list
+    // Build inline name list and member avatar fingerprint
     if (Array.isArray(group.members) && group.members.length) {
+        let { byAvatar, byName } = getCharacterLookupMaps();
+        let rebuiltLookup = false;
         for (const member of group.members) {
-            const character = characters.find(x => x.avatar === member || x.name === member);
+            let avatarEntry = byAvatar.get(member);
+            let nameEntry = byName.get(member);
+            let entry = avatarEntry && nameEntry
+                ? (avatarEntry.index <= nameEntry.index ? avatarEntry : nameEntry)
+                : (avatarEntry || nameEntry);
+
+            if ((!entry && !rebuiltLookup) || (entry && characters[entry.index] !== entry.char)) {
+                rebuildCharacterLookupCache();
+                rebuiltLookup = true;
+                ({ byAvatar, byName } = characterLookupCache);
+                avatarEntry = byAvatar.get(member);
+                nameEntry = byName.get(member);
+                entry = avatarEntry && nameEntry
+                    ? (avatarEntry.index <= nameEntry.index ? avatarEntry : nameEntry)
+                    : (avatarEntry || nameEntry);
+            }
+
+            const character = entry?.char;
             if (character) {
                 namesList.push(character.name);
+                if (character.avatar !== 'none' && memberAvatars.length < 4) {
+                    memberAvatars.push(character.avatar ?? '');
+                }
                 count++;
             }
         }
     }
 
-    const template = $('#group_list_template .group_select').clone();
-    template.data('id', group.id);
-    template.attr('data-grid', group.id);
-    template.find('.ch_name').text(group.name).attr('title', `[Group] ${group.name}`);
-    template.find('.group_fav_icon').css('display', 'none');
-    template.addClass(group.fav ? 'is_fav' : '');
-    template.find('.ch_fav').val(String(group.fav));
-    template.find('.group_select_counter').text(count + ' ' + (count != 1 ? t`characters` : t`character`));
-    template.find('.group_select_block_list').text(namesList.join(', '));
-
-    // Display inline tags
-    const tagsElement = template.find('.tags');
-    printTagList(tagsElement, { forEntityOrKey: group.id, tagOptions: { isCharacterList: true } });
-
-    const avatar = getGroupAvatar(group);
-    if (avatar) {
-        $(template).find('.avatar').replaceWith(avatar);
+    if (groupCardPool.size > groups.length) {
+        const liveGroupIds = new Set(groups.map(g => g?.id));
+        for (const key of groupCardPool.keys()) {
+            if (!liveGroupIds.has(key)) {
+                groupCardPool.delete(key);
+            }
+        }
     }
 
-    return template;
+    let entry = groupCardPool.get(group.id);
+    if (!entry) {
+        if (!cachedGroupListTemplate) {
+            cachedGroupListTemplate = document.querySelector('#group_list_template .group_select');
+        }
+        const el = /** @type {HTMLElement} */ (cachedGroupListTemplate.cloneNode(true));
+        const $el = $(el);
+        $el.data('id', group.id);
+        el.setAttribute('data-grid', group.id);
+        const favIconEl = /** @type {HTMLElement|null} */ (el.querySelector('.group_fav_icon'));
+        if (favIconEl) {
+            favIconEl.style.display = 'none';
+        }
+        entry = {
+            el,
+            $el,
+            nameEl: el.querySelector('.ch_name'),
+            favInputEl: /** @type {HTMLInputElement|null} */ (el.querySelector('.ch_fav')),
+            counterEl: el.querySelector('.group_select_counter'),
+            blockListEl: el.querySelector('.group_select_block_list'),
+            tagsEl: el.querySelector('.tags'),
+            lastName: null,
+            lastFav: null,
+            lastCounterText: null,
+            lastNamesText: null,
+            lastTagsSig: null,
+            lastAvatarKey: null,
+        };
+        groupCardPool.set(group.id, entry);
+    }
+
+    const groupName = group.name ?? '';
+    if (entry.lastName !== groupName) {
+        entry.lastName = groupName;
+        const groupTitle = `[Group] ${groupName}`;
+        if (entry.nameEl) {
+            entry.nameEl.textContent = groupName;
+            entry.nameEl.setAttribute('title', groupTitle);
+        }
+        entry.el.querySelector('.avatar')?.setAttribute('title', groupTitle);
+    }
+
+    const isFav = Boolean(group.fav);
+    if (entry.lastFav !== isFav) {
+        entry.lastFav = isFav;
+        entry.el.classList.toggle('is_fav', isFav);
+        if (entry.favInputEl) {
+            entry.favInputEl.value = String(group.fav);
+        }
+    }
+
+    const counterText = count + ' ' + (count != 1 ? t`characters` : t`character`);
+    if (entry.lastCounterText !== counterText) {
+        entry.lastCounterText = counterText;
+        if (entry.counterEl) {
+            entry.counterEl.textContent = counterText;
+        }
+    }
+
+    const namesText = namesList.join(', ');
+    if (entry.lastNamesText !== namesText) {
+        entry.lastNamesText = namesText;
+        if (entry.blockListEl) {
+            entry.blockListEl.textContent = namesText;
+        }
+    }
+
+    const groupTagIds = tag_map[group.id];
+    const tagsSig = Array.isArray(groupTagIds) && groupTagIds.length > 0
+        ? `${getTagMutationsEpoch()}|${tags.length}|${power_user.tag_sort_mode}|${groupTagIds.join(',')}`
+        : '';
+    if (entry.tagsEl && entry.lastTagsSig !== tagsSig) {
+        entry.lastTagsSig = tagsSig;
+        if (tagsSig) {
+            printTagList($(entry.tagsEl), { forEntityOrKey: group.id, tagOptions: { isCharacterList: true } });
+        } else {
+            entry.tagsEl.replaceChildren();
+        }
+    }
+
+    const avatarKey = isValidImageUrl(group.avatar_url)
+        ? `url:${group.avatar_url}`
+        : `members:${memberAvatars.join(',')}`;
+    if (entry.lastAvatarKey !== avatarKey) {
+        entry.lastAvatarKey = avatarKey;
+        const avatar = getGroupAvatar(group);
+        if (avatar) {
+            entry.$el.find('.avatar, .missing-avatar').replaceWith(avatar);
+        }
+    }
+
+    return entry.$el;
 }
 
 /**
@@ -917,11 +1079,16 @@ export function getGroupBlock(group) {
  * @param {Group} group Group object
  */
 function updateGroupAvatar(group) {
+    const pooled = groupCardPool.get(group.id);
+    if (pooled) {
+        pooled.lastAvatarKey = null;
+    }
+
     $('#group_avatar_preview').empty().append(getGroupAvatar(group));
 
     $('.group_select').each(function () {
         if ($(this).data('id') == group.id) {
-            $(this).find('.avatar').replaceWith(getGroupAvatar(group));
+            $(this).find('.avatar, .missing-avatar').replaceWith(getGroupAvatar(group));
         }
     });
 
@@ -933,7 +1100,7 @@ function updateGroupAvatar(group) {
  * @param {string} url URL to check
  * @returns {boolean} True if valid, false otherwise
  */
-function isValidImageUrl(url) {
+export function isValidImageUrl(url) {
     // check if empty dict
     if (!url || Object.keys(url).length === 0) {
         return false;
@@ -957,10 +1124,18 @@ function getGroupAvatar(group) {
 
     const memberAvatars = [];
     if (group && Array.isArray(group.members) && group.members.length) {
+        let { byAvatar } = getCharacterLookupMaps();
+        let rebuiltLookup = false;
         for (const member of group.members) {
-            const charIndex = characters.findIndex(x => x.avatar === member);
-            if (charIndex !== -1 && characters[charIndex].avatar !== 'none') {
-                const avatar = getThumbnailUrl('avatar', characters[charIndex].avatar);
+            let entry = byAvatar.get(member);
+            if ((!entry && !rebuiltLookup) || (entry && characters[entry.index] !== entry.char)) {
+                rebuildCharacterLookupCache();
+                rebuiltLookup = true;
+                ({ byAvatar } = characterLookupCache);
+                entry = byAvatar.get(member);
+            }
+            if (entry && entry.char.avatar !== 'none') {
+                const avatar = getThumbnailUrl('avatar', entry.char.avatar);
                 memberAvatars.push(avatar);
             }
             if (memberAvatars.length === 4) {

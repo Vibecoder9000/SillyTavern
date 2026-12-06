@@ -43,12 +43,12 @@ import {
     updateBindModelTemplatesState,
 } from './instruct-mode.js';
 
-import { getTagsList, tag_import_setting, tag_map, tag_sort_mode, tags } from './tags.js';
+import { tag_import_setting, tag_map, tag_sort_mode, tags } from './tags.js';
 import { tokenizers } from './tokenizers.js';
 import { BIAS_CACHE } from './logit-bias.js';
 import { renderTemplateAsync } from './templates.js';
 
-import { countOccurrences, debounce, delay, download, getFileText, getSanitizedFilename, getStringHash, isOdd, isTrueBoolean, onlyUnique, resetScrollHeight, shuffle, sortMoments, stringToRange, timestampToMoment } from './utils.js';
+import { countOccurrences, debounce, delay, download, getFileText, getSanitizedFilename, getStringHash, isOdd, isTrueBoolean, onlyUnique, resetScrollHeight, shuffle, stringToRange, timestampToMoment } from './utils.js';
 import { FILTER_TYPES } from './filters.js';
 import { PARSER_FLAG, SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { SlashCommand } from './slash-commands/SlashCommand.js';
@@ -163,14 +163,17 @@ export function getLayoutPlusPlusEffectivePanelMaxWidth() {
     );
 }
 
-export function getLayoutPlusPlusCharacterWidthKey() {
+export function getLayoutPlusPlusCharacterWidthKey(charListGridOverride) {
     const panel = document.getElementById('right-nav-panel');
-    return document.body.classList.contains('charListGrid') && panel?.dataset.menuType === 'characters'
+    const isGrid = typeof charListGridOverride === 'boolean'
+        ? charListGridOverride
+        : document.body.classList.contains('charListGrid');
+    return isGrid && panel?.dataset.menuType === 'characters'
         ? 'characterGrid'
         : 'characterDetail';
 }
 
-export function applyLayoutPlusPlusPanelWidths() {
+export function applyLayoutPlusPlusPanelWidths({ charListGrid } = {}) {
     power_user.layout_plus_plus_panel_widths = normalizeLayoutPlusPlusPanelWidths(power_user.layout_plus_plus_panel_widths);
     const desktopLayout = document.body.classList.contains('layout-plus-plus-desktop');
     const effectiveMaxWidth = getLayoutPlusPlusEffectivePanelMaxWidth();
@@ -178,17 +181,34 @@ export function applyLayoutPlusPlusPanelWidths() {
     const characterDetailWidth = Math.min(power_user.layout_plus_plus_panel_widths.characterDetail, effectiveMaxWidth);
     const characterGridWidth = Math.min(power_user.layout_plus_plus_panel_widths.characterGrid, effectiveMaxWidth);
 
-    document.body.style.setProperty('--layout-plus-plus-settings-panel-width', desktopLayout ? `${settingsWidth}px` : '360px');
-    document.body.style.setProperty('--layout-plus-plus-character-detail-width', desktopLayout ? `${characterDetailWidth}px` : '360px');
-    document.body.style.setProperty('--layout-plus-plus-character-grid-width', desktopLayout ? `${characterGridWidth}px` : '700px');
+    const bodyStyle = document.body.style;
+    const nextSettingsWidth = desktopLayout ? `${settingsWidth}px` : '360px';
+    const nextDetailWidth = desktopLayout ? `${characterDetailWidth}px` : '360px';
+    const nextGridWidth = desktopLayout ? `${characterGridWidth}px` : '700px';
+
+    if (bodyStyle.getPropertyValue('--layout-plus-plus-settings-panel-width') !== nextSettingsWidth) {
+        bodyStyle.setProperty('--layout-plus-plus-settings-panel-width', nextSettingsWidth);
+    }
+    if (bodyStyle.getPropertyValue('--layout-plus-plus-character-detail-width') !== nextDetailWidth) {
+        bodyStyle.setProperty('--layout-plus-plus-character-detail-width', nextDetailWidth);
+    }
+    if (bodyStyle.getPropertyValue('--layout-plus-plus-character-grid-width') !== nextGridWidth) {
+        bodyStyle.setProperty('--layout-plus-plus-character-grid-width', nextGridWidth);
+    }
 
     const settingsHandle = document.getElementById('layout-plus-plus-settings-resize-handle');
     const characterHandle = document.getElementById('layout-plus-plus-character-resize-handle');
-    settingsHandle?.setAttribute('aria-valuemax', String(effectiveMaxWidth));
-    characterHandle?.setAttribute('aria-valuemax', String(effectiveMaxWidth));
-    settingsHandle?.setAttribute('aria-valuenow', String(settingsWidth));
-    const activeCharacterWidth = getLayoutPlusPlusCharacterWidthKey() === 'characterGrid' ? characterGridWidth : characterDetailWidth;
-    characterHandle?.setAttribute('aria-valuenow', String(activeCharacterWidth));
+    const maxWidthStr = String(effectiveMaxWidth);
+    const settingsWidthStr = String(settingsWidth);
+    const activeCharacterWidthStr = String(getLayoutPlusPlusCharacterWidthKey(charListGrid) === 'characterGrid' ? characterGridWidth : characterDetailWidth);
+    if (settingsHandle) {
+        if (settingsHandle.getAttribute('aria-valuemax') !== maxWidthStr) settingsHandle.setAttribute('aria-valuemax', maxWidthStr);
+        if (settingsHandle.getAttribute('aria-valuenow') !== settingsWidthStr) settingsHandle.setAttribute('aria-valuenow', settingsWidthStr);
+    }
+    if (characterHandle) {
+        if (characterHandle.getAttribute('aria-valuemax') !== maxWidthStr) characterHandle.setAttribute('aria-valuemax', maxWidthStr);
+        if (characterHandle.getAttribute('aria-valuenow') !== activeCharacterWidthStr) characterHandle.setAttribute('aria-valuenow', activeCharacterWidthStr);
+    }
 }
 
 export function setLayoutPlusPlusPanelWidth(key, width) {
@@ -2536,6 +2556,137 @@ async function loadContextSettings() {
 }
 
 
+const FUSE_SEARCH_OPTIONS = Object.freeze({
+    includeScore: true,
+    ignoreLocation: true,
+    useExtendedSearch: true,
+    threshold: 0.2,
+});
+
+/**
+ * Creates a shallow snapshot of a value (copying arrays to detect in-place mutations).
+ * @param {any} value Value to snapshot
+ * @returns {any}
+ */
+function snapshotValue(value) {
+    return Array.isArray(value) ? value.slice() : value;
+}
+
+/**
+ * Checks whether a value still matches a previous snapshot created by `snapshotValue`.
+ * @param {any} current Current value
+ * @param {any} snapshot Previous snapshot
+ * @returns {boolean}
+ */
+function isValueSnapshotEqual(current, snapshot) {
+    if (Array.isArray(current)) {
+        if (!Array.isArray(snapshot) || current.length !== snapshot.length) {
+            return false;
+        }
+        for (let i = 0; i < current.length; i++) {
+            if (current[i] !== snapshot[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return !Array.isArray(snapshot) && current === snapshot;
+}
+
+/**
+ * Snapshots the global tags list (references, ids, and names) for fast cache invalidation.
+ * @returns {Array<{ tag: any, id: any, name: any }>}
+ */
+function snapshotTags() {
+    const snap = new Array(tags.length);
+    for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        snap[i] = { tag, id: tag?.id, name: tag?.name };
+    }
+    return snap;
+}
+
+/**
+ * Checks whether the global tags array still matches a previous snapshot.
+ * @param {Array<{ tag: any, id: any, name: any }>} snapshot Previous tags snapshot
+ * @returns {boolean}
+ */
+function isTagsSnapshotEqual(snapshot) {
+    if (tags.length !== snapshot.length) {
+        return false;
+    }
+    for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        const prev = snapshot[i];
+        if (tag !== prev.tag || tag?.id !== prev.id || tag?.name !== prev.name) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Builds a Map from tag ID to tag name matching `tags.find()` semantics.
+ * @returns {Map<string, string>}
+ */
+function buildTagNameMap() {
+    const tagNameById = new Map();
+    for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        if (tag && !tagNameById.has(tag.id)) {
+            tagNameById.set(tag.id, tag.name);
+        }
+    }
+    return tagNameById;
+}
+
+/**
+ * Resolves the '||' joined tag names for an entity key using a prebuilt tag name map.
+ * @param {string} key Entity tag_map key
+ * @param {Map<string, string>} tagNameById Prebuilt tag ID -> tag name map
+ * @returns {string}
+ */
+function getEntityTagNames(key, tagNameById) {
+    if (key === null || key === undefined) {
+        return '';
+    }
+    const tagIds = tag_map[key];
+    if (!Array.isArray(tagIds) || tagIds.length === 0) {
+        return '';
+    }
+    const names = [];
+    for (let i = 0; i < tagIds.length; i++) {
+        const id = tagIds[i];
+        if (tagNameById.has(id)) {
+            names.push(tagNameById.get(id));
+        }
+    }
+    return names.join('||');
+}
+
+/**
+ * Runs a Fuse search with optional per-pass result caching.
+ * @template T
+ * @param {string} type Search category from fuzzySearchCategories
+ * @param {() => any} getFuse Lazy provider returning a Fuse instance
+ * @param {string} searchValue The search term
+ * @param {Object.<string, { resultMap: Map<string, any> }>} [fuzzySearchCaches=null] Optional fuzzy search caches
+ * @returns {import('fuse.js').FuseResult<T>[]}
+ */
+function runFuseSearch(type, getFuse, searchValue, fuzzySearchCaches = null) {
+    const cache = fuzzySearchCaches?.[type];
+    if (cache?.resultMap.has(searchValue)) {
+        return cache.resultMap.get(searchValue);
+    }
+
+    const results = getFuse().search(searchValue);
+
+    if (cache) {
+        cache.resultMap.set(searchValue, results);
+    }
+    return results;
+}
+
 /**
  * Common function to perform fuzzy search with optional caching
  * @template T
@@ -2547,41 +2698,86 @@ async function loadContextSettings() {
  * @returns {import('fuse.js').FuseResult<T>[]} Results as items with their score
  */
 export function performFuzzySearch(type, data, keys, searchValue, fuzzySearchCaches = null) {
-    // Check cache if provided
-    if (fuzzySearchCaches) {
-        const cache = fuzzySearchCaches[type];
-        if (cache?.resultMap.has(searchValue)) {
-            return cache.resultMap.get(searchValue);
+    return runFuseSearch(type, () => new Fuse(data, { keys, ...FUSE_SEARCH_OPTIONS }), searchValue, fuzzySearchCaches);
+}
+
+/** @type {{ fuse: any, entries: Array<object>, tagsSnap: Array<{ tag: any, id: any, name: any }> } | null} */
+let charactersFuseCache = null;
+
+/**
+ * Checks whether the cached characters Fuse index is still valid.
+ * @returns {boolean}
+ */
+function isCharactersFuseCacheValid() {
+    if (!charactersFuseCache) {
+        return false;
+    }
+    const { entries, tagsSnap } = charactersFuseCache;
+    if (characters.length !== entries.length || !isTagsSnapshotEqual(tagsSnap)) {
+        return false;
+    }
+    for (let i = 0; i < characters.length; i++) {
+        const c = characters[i];
+        const prev = entries[i];
+        const d = c?.data;
+        if (
+            c !== prev.char
+            || c?.avatar !== prev.avatar
+            || d !== prev.data
+            || d?.name !== prev.name
+            || d?.description !== prev.description
+            || d?.mes_example !== prev.mes_example
+            || d?.scenario !== prev.scenario
+            || d?.personality !== prev.personality
+            || d?.first_mes !== prev.first_mes
+            || d?.creator_notes !== prev.creator_notes
+            || d?.creator !== prev.creator
+            || !isValueSnapshotEqual(d?.tags, prev.dataTags)
+            || !isValueSnapshotEqual(d?.alternate_greetings, prev.alternateGreetings)
+            || !isValueSnapshotEqual(tag_map[c?.avatar], prev.tagIds)
+        ) {
+            return false;
         }
     }
-
-    const fuse = new Fuse(data, {
-        keys: keys,
-        includeScore: true,
-        ignoreLocation: true,
-        useExtendedSearch: true,
-        threshold: 0.2,
-    });
-
-    const results = fuse.search(searchValue);
-
-    // Store in cache if provided
-    if (fuzzySearchCaches) {
-        fuzzySearchCaches[type].resultMap.set(searchValue, results);
-    }
-    return results;
+    return true;
 }
 
 /**
- * Fuzzy search characters by a search term
- * @param {string} searchValue - The search term
- * @param {Object.<string, { resultMap: Map<string, any> }>} [fuzzySearchCaches=null] - Optional fuzzy search caches
- * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
+ * Returns a persistently cached Fuse instance for characters, rebuilding only when character fields or tags change.
+ * @returns {any}
  */
-export function fuzzySearchCharacters(searchValue, fuzzySearchCaches = null) {
+function getCharactersFuse() {
+    if (isCharactersFuseCacheValid()) {
+        return charactersFuseCache.fuse;
+    }
+
+    const entries = new Array(characters.length);
+    for (let i = 0; i < characters.length; i++) {
+        const c = characters[i];
+        const d = c?.data;
+        const avatar = c?.avatar;
+        entries[i] = {
+            char: c,
+            avatar,
+            data: d,
+            name: d?.name,
+            description: d?.description,
+            mes_example: d?.mes_example,
+            scenario: d?.scenario,
+            personality: d?.personality,
+            first_mes: d?.first_mes,
+            creator_notes: d?.creator_notes,
+            creator: d?.creator,
+            dataTags: snapshotValue(d?.tags),
+            alternateGreetings: snapshotValue(d?.alternate_greetings),
+            tagIds: snapshotValue(tag_map[avatar]),
+        };
+    }
+
+    const tagNameById = buildTagNameMap();
     const keys = [
         { name: 'data.name', weight: 20 },
-        { name: '#tags', weight: 10, getFn: (character) => getTagsList(character.avatar).map(x => x.name).join('||') },
+        { name: '#tags', weight: 10, getFn: (character) => getEntityTagNames(character.avatar, tagNameById) },
         { name: 'data.description', weight: 3 },
         { name: 'data.mes_example', weight: 3 },
         { name: 'data.scenario', weight: 2 },
@@ -2593,7 +2789,23 @@ export function fuzzySearchCharacters(searchValue, fuzzySearchCaches = null) {
         { name: 'data.alternate_greetings', weight: 1 },
     ];
 
-    return performFuzzySearch(fuzzySearchCategories.characters, characters, keys, searchValue, fuzzySearchCaches);
+    const fuse = new Fuse(characters, { keys, ...FUSE_SEARCH_OPTIONS });
+    charactersFuseCache = {
+        fuse,
+        entries,
+        tagsSnap: snapshotTags(),
+    };
+    return fuse;
+}
+
+/**
+ * Fuzzy search characters by a search term
+ * @param {string} searchValue - The search term
+ * @param {Object.<string, { resultMap: Map<string, any> }>} [fuzzySearchCaches=null] - Optional fuzzy search caches
+ * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
+ */
+export function fuzzySearchCharacters(searchValue, fuzzySearchCaches = null) {
+    return runFuseSearch(fuzzySearchCategories.characters, getCharactersFuse, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -2902,6 +3114,30 @@ export function fuzzySearchPersonas(data, searchValue, fuzzySearchCaches = null)
     return results;
 }
 
+const TAG_FUSE_KEYS = [
+    { name: 'name', weight: 1 },
+];
+
+/** @type {{ fuse: any, tagsSnap: Array<{ tag: any, id: any, name: any }> } | null} */
+let tagsFuseCache = null;
+
+/**
+ * Returns a persistently cached Fuse instance for tags, rebuilding only when tags change.
+ * @returns {any}
+ */
+function getTagsFuse() {
+    if (tagsFuseCache && isTagsSnapshotEqual(tagsFuseCache.tagsSnap)) {
+        return tagsFuseCache.fuse;
+    }
+
+    const fuse = new Fuse(tags, { keys: TAG_FUSE_KEYS, ...FUSE_SEARCH_OPTIONS });
+    tagsFuseCache = {
+        fuse,
+        tagsSnap: snapshotTags(),
+    };
+    return fuse;
+}
+
 /**
  * Fuzzy search tags by a search term
  * @param {string} searchValue - The search term
@@ -2909,11 +3145,76 @@ export function fuzzySearchPersonas(data, searchValue, fuzzySearchCaches = null)
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchTags(searchValue, fuzzySearchCaches = null) {
+    return runFuseSearch(fuzzySearchCategories.tags, getTagsFuse, searchValue, fuzzySearchCaches);
+}
+
+/** @type {{ fuse: any, entries: Array<object>, tagsSnap: Array<{ tag: any, id: any, name: any }> } | null} */
+let groupsFuseCache = null;
+
+/**
+ * Checks whether the cached groups Fuse index is still valid.
+ * @returns {boolean}
+ */
+function isGroupsFuseCacheValid() {
+    if (!groupsFuseCache) {
+        return false;
+    }
+    const { entries, tagsSnap } = groupsFuseCache;
+    if (groups.length !== entries.length || !isTagsSnapshotEqual(tagsSnap)) {
+        return false;
+    }
+    for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        const prev = entries[i];
+        if (
+            g !== prev.group
+            || g?.id !== prev.id
+            || g?.name !== prev.name
+            || !isValueSnapshotEqual(g?.members, prev.members)
+            || !isValueSnapshotEqual(tag_map[g?.id], prev.tagIds)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Returns a persistently cached Fuse instance for groups, rebuilding only when group fields or tags change.
+ * @returns {any}
+ */
+function getGroupsFuse() {
+    if (isGroupsFuseCacheValid()) {
+        return groupsFuseCache.fuse;
+    }
+
+    const entries = new Array(groups.length);
+    for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        entries[i] = {
+            group: g,
+            id: g?.id,
+            name: g?.name,
+            members: snapshotValue(g?.members),
+            tagIds: snapshotValue(tag_map[g?.id]),
+        };
+    }
+
+    const tagNameById = buildTagNameMap();
     const keys = [
-        { name: 'name', weight: 1 },
+        { name: 'name', weight: 20 },
+        { name: 'members', weight: 15 },
+        { name: '#tags', weight: 10, getFn: (group) => getEntityTagNames(group.id, tagNameById) },
+        { name: 'id', weight: 1 },
     ];
 
-    return performFuzzySearch(fuzzySearchCategories.tags, tags, keys, searchValue, fuzzySearchCaches);
+    const fuse = new Fuse(groups, { keys, ...FUSE_SEARCH_OPTIONS });
+    groupsFuseCache = {
+        fuse,
+        entries,
+        tagsSnap: snapshotTags(),
+    };
+    return fuse;
 }
 
 /**
@@ -2923,14 +3224,7 @@ export function fuzzySearchTags(searchValue, fuzzySearchCaches = null) {
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchGroups(searchValue, fuzzySearchCaches = null) {
-    const keys = [
-        { name: 'name', weight: 20 },
-        { name: 'members', weight: 15 },
-        { name: '#tags', weight: 10, getFn: (group) => getTagsList(group.id).map(x => x.name).join('||') },
-        { name: 'id', weight: 1 },
-    ];
-
-    return performFuzzySearch(fuzzySearchCategories.groups, groups, keys, searchValue, fuzzySearchCaches);
+    return runFuseSearch(fuzzySearchCategories.groups, getGroupsFuse, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -3028,29 +3322,42 @@ function validateStoryString(storyString, params) {
 }
 
 
-const sortFunc = (a, b) => power_user.sort_order == 'asc' ? compareFunc(a, b) : compareFunc(b, a);
-const compareFunc = (first, second) => {
-    const a = first[power_user.sort_field];
-    const b = second[power_user.sort_field];
+const entityNameCollator = new Intl.Collator();
+/** @type {Map<string|number, number>} */
+const timestampMsCache = new Map();
 
-    if (power_user.sort_field === 'create_date') {
-        return sortMoments(timestampToMoment(b), timestampToMoment(a));
+/**
+ * Returns numeric epoch milliseconds for a timestamp, caching parsed values across sorts.
+ * @param {string|number|Date|undefined} value Raw timestamp value
+ * @returns {number} Epoch milliseconds, or NaN if invalid
+ */
+function getCachedTimestampMs(value) {
+    if (typeof value === 'string' || typeof value === 'number') {
+        const cached = timestampMsCache.get(value);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const ms = timestampToMoment(value).valueOf();
+        timestampMsCache.set(value, ms);
+        return ms;
     }
+    return timestampToMoment(value).valueOf();
+}
 
-    switch (power_user.sort_rule) {
-        case 'boolean':
-            if (a === true || a === 'true') return 1;  // Prioritize 'true' or true
-            if (b === true || b === 'true') return -1; // Prioritize 'true' or true
-            if (a && !b) return -1;        // Move truthy values to the end
-            if (!a && b) return 1;         // Move falsy values to the beginning
-            if (a === b) return 0;         // Sort equal values normally
-            return a < b ? -1 : 1;         // Sort non-boolean values normally
-        default:
-            return typeof a == 'string'
-                ? a.localeCompare(b)
-                : a - b;
-    }
-};
+/**
+ * Compares two values using boolean sort rules.
+ * @param {any} a First value
+ * @param {any} b Second value
+ * @returns {number} Comparison result
+ */
+function compareBooleanValues(a, b) {
+    if (a === true || a === 'true') return 1;  // Prioritize 'true' or true
+    if (b === true || b === 'true') return -1; // Prioritize 'true' or true
+    if (a && !b) return -1;        // Move truthy values to the end
+    if (!a && b) return 1;         // Move falsy values to the beginning
+    if (a === b) return 0;         // Sort equal values normally
+    return a < b ? -1 : 1;         // Sort non-boolean values normally
+}
 
 /**
  * Sorts an array of entities based on the current sort settings
@@ -3060,32 +3367,87 @@ const compareFunc = (first, second) => {
  */
 export function sortEntitiesList(entities, forceSearch, filterHelper = null) {
     filterHelper = filterHelper ?? entitiesFilter;
-    if (power_user.sort_field == undefined || entities.length === 0) {
+    const sortField = power_user.sort_field;
+    if (sortField == undefined || entities.length <= 1) {
         return;
     }
 
-    const isSearch = forceSearch || $('#character_sort_order option[data-field="search"]').is(':selected');
+    const sortOrderSelect = /** @type {HTMLSelectElement|null} */ (document.getElementById('character_sort_order'));
+    const isSearch = forceSearch || sortOrderSelect?.selectedOptions?.[0]?.dataset?.field === 'search';
 
     if (!isSearch && power_user.sort_order === 'random') {
         shuffle(entities);
         return;
     }
 
+    if (isSearch) {
+        const searchScores = filterHelper.scoreCache?.get(FILTER_TYPES.SEARCH);
+        const entityScores = new Map();
+        for (let i = 0; i < entities.length; i++) {
+            const entity = entities[i];
+            if (entity.type !== 'tag') {
+                const key = `${entity.type}.${entity.id}`;
+                entityScores.set(entity, searchScores ? searchScores.get(key) : filterHelper.getScore(FILTER_TYPES.SEARCH, key));
+            }
+        }
+
+        entities.sort((a, b) => {
+            // Sort tags/folders will always be at the top. Their original sorting will be kept, to respect manual tag sorting.
+            if (a.type === 'tag' || b.type === 'tag') {
+                return (a.type === 'tag' ? -1 : 1) - (b.type === 'tag' ? -1 : 1);
+            }
+            return entityScores.get(a) - entityScores.get(b);
+        });
+        return;
+    }
+
+    const isAsc = power_user.sort_order == 'asc';
+
+    if (sortField === 'create_date') {
+        const entityTimestamps = new Map();
+        for (let i = 0; i < entities.length; i++) {
+            const entity = entities[i];
+            if (entity.type !== 'tag') {
+                entityTimestamps.set(entity, getCachedTimestampMs(entity.item[sortField]));
+            }
+        }
+
+        entities.sort((a, b) => {
+            if (a.type === 'tag' || b.type === 'tag') {
+                return (a.type === 'tag' ? -1 : 1) - (b.type === 'tag' ? -1 : 1);
+            }
+            const rawA = entityTimestamps.get(a);
+            const rawB = entityTimestamps.get(b);
+            const aTime = Number.isNaN(rawA) ? -Infinity : rawA;
+            const bTime = Number.isNaN(rawB) ? -Infinity : rawB;
+            return isAsc
+                ? (aTime < bTime ? -1 : (aTime > bTime ? 1 : 0))
+                : (bTime < aTime ? -1 : (bTime > aTime ? 1 : 0));
+        });
+        return;
+    }
+
+    if (power_user.sort_rule === 'boolean') {
+        entities.sort((a, b) => {
+            if (a.type === 'tag' || b.type === 'tag') {
+                return (a.type === 'tag' ? -1 : 1) - (b.type === 'tag' ? -1 : 1);
+            }
+            const first = isAsc ? a.item : b.item;
+            const second = isAsc ? b.item : a.item;
+            return compareBooleanValues(first[sortField], second[sortField]);
+        });
+        return;
+    }
+
     entities.sort((a, b) => {
-        // Sort tags/folders will always be at the top. Their original sorting will be kept, to respect manual tag sorting.
         if (a.type === 'tag' || b.type === 'tag') {
-            // The one that is a tag will be at the top
             return (a.type === 'tag' ? -1 : 1) - (b.type === 'tag' ? -1 : 1);
         }
-
-        // If we have search sorting, we take scores and use those
-        if (isSearch) {
-            const aScore = filterHelper.getScore(FILTER_TYPES.SEARCH, `${a.type}.${a.id}`);
-            const bScore = filterHelper.getScore(FILTER_TYPES.SEARCH, `${b.type}.${b.id}`);
-            return (aScore - bScore);
-        }
-
-        return sortFunc(a.item, b.item);
+        const firstVal = isAsc ? a.item[sortField] : b.item[sortField];
+        const secondVal = isAsc ? b.item[sortField] : a.item[sortField];
+        return typeof firstVal === 'string'
+            ? entityNameCollator.compare(firstVal, secondVal)
+            : firstVal - secondVal;
     });
 }
 
