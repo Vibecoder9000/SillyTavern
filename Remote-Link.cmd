@@ -14,5 +14,9 @@ echo.
 echo To abort, press Ctrl+C or close this window now!
 echo.
 pause
-if not exist cloudflared.exe curl -Lo cloudflared.exe https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe
+cd /d "%~dp0"
+if not exist cloudflared.exe curl -fLo cloudflared.exe https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe
 cloudflared.exe tunnel --url localhost:8003
+echo.
+echo cloudflared stopped with exit code %errorlevel%. See the messages above for the cause.
+pause
