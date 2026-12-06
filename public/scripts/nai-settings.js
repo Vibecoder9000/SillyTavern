@@ -1,5 +1,6 @@
 import {
     abortStatusCheck,
+    bindSliders,
     event_types,
     eventSource,
     getRequestHeaders,
@@ -856,15 +857,7 @@ export async function getStatusNovel() {
 }
 
 export function initNovelAISettings() {
-    sliders.forEach(slider => {
-        $(document).on('input', slider.sliderId, function () {
-            const value = $(this).val();
-            const formattedValue = slider.format(value);
-            slider.setValue(value);
-            $(slider.counterId).val(formattedValue);
-            saveSettingsDebounced();
-        });
-    });
+    bindSliders(sliders);
 
     $('#api_button_novel').on('click', async function (e) {
         e.stopPropagation();

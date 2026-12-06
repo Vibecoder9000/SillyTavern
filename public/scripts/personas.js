@@ -25,7 +25,6 @@ import {
 import { power_user } from './power-user.js';
 import { getTokenCountAsync } from './tokenizers.js';
 import {
-    PAGINATION_TEMPLATE,
     clearInfoBlock,
     debounce,
     delay,
@@ -39,9 +38,6 @@ import {
     onlyUnique,
     parseJsonFile,
     setInfoBlock,
-    localizePagination,
-    renderPaginationDropdown,
-    paginationDropdownChangeHandler,
     addLongPressEvent,
     stringToRange,
     sortIgnoreCaseAndAccents,
@@ -99,10 +95,13 @@ export const persona_description_positions = {
 
 const USER_AVATAR_PATH = 'User Avatars/';
 
-let savePersonasPage = 0;
 const USER_AVATAR_CACHE_TTL = 60_000;
 let cachedUserAvatars = null;
 let cachedUserAvatarsAt = 0;
+let userAvatarsRenderSeq = 0;
+const personaCardPool = new Map();
+let cachedAvatarTemplate = null;
+let cachedNoDescText = null;
 const GRID_STORAGE_KEY = 'Personas_GridView';
 const DEFAULT_DEPTH = 2;
 const DEFAULT_ROLE = 0;
@@ -111,7 +110,9 @@ const DEFAULT_ROLE = 0;
 export let user_avatar = '';
 
 /** @type {FilterHelper} Filter helper for the persona list */
-export const personasFilter = new FilterHelper(debounce(getUserAvatars, debounce_timeout.quick));
+export const personasFilter = new FilterHelper(() => {
+    refreshPersonaList();
+});
 
 /** @type {string} The last loaded chat id to remember for persona loading */
 let personaLastLoadedChatId = null;
@@ -133,8 +134,47 @@ export async function withoutAutoPersonaSelection(action) {
     }
 }
 
-/** @type {function(string): void} */
-let navigateToAvatar = () => { };
+/**
+ * Navigates pagination to the page containing the given persona avatar id.
+ * @param {string} avatarId Persona avatar id
+ * @returns {boolean} True if pagination switched to a different page
+ */
+function navigateToAvatar(avatarId) {
+    const avatarIndex = personaPaginationState.entities.indexOf(avatarId);
+    const page = Math.floor(avatarIndex / personaPaginationState.perPage) + 1;
+
+    if (avatarIndex !== -1 && page !== personaPaginationState.currentPage) {
+        renderPersonaPage(page);
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Re-renders the persona list from cache if loaded, otherwise fetches from server.
+ * @param {string} [openPageAt=''] Item to open the pagination at
+ * @param {boolean} [updatePanelState=false] Whether to also refresh right-hand lock buttons and info block
+ * @returns {Promise<void>}
+ */
+async function refreshPersonaList(openPageAt = '', updatePanelState = false) {
+    if (Array.isArray(cachedUserAvatars)) {
+        renderUserAvatars(cachedUserAvatars, openPageAt, updatePanelState);
+    } else {
+        await getUserAvatars(true, openPageAt);
+    }
+}
+
+/**
+ * Invalidates the pooled card and browser cache for an overwritten persona avatar image.
+ * @param {string} avatarId Persona avatar id
+ * @returns {Promise<void>}
+ */
+async function invalidatePersonaCardAvatar(avatarId) {
+    personaCardPool.delete(avatarId);
+    await fetch(getUserAvatar(avatarId), { cache: 'reload' });
+    await fetch(getThumbnailUrl('persona', avatarId), { cache: 'reload' });
+    reloadUserAvatar(true);
+}
 
 /**
  * Checks if the Persona Management panel is currently open
@@ -178,8 +218,8 @@ export async function setUserAvatar(imgfile, { toastPersonaNameChange = true, na
         return;
     }
     reloadUserAvatar();
+    selectCurrentPersona({ toastPersonaNameChange: toastPersonaNameChange, updateUi: false });
     updatePersonaUIStates({ navigateToCurrent: navigateToCurrent });
-    selectCurrentPersona({ toastPersonaNameChange: toastPersonaNameChange });
     await retriggerFirstMessageOnEmptyChat();
     saveSettingsDebounced();
     $('.zoomed_avatar[forchar]').remove();
@@ -204,90 +244,431 @@ export async function syncUserAvatar(imgfile) {
 }
 
 function reloadUserAvatar(force = false) {
-    $('.mes').each(function () {
-        const avatarImg = $(this).find('.avatar img');
-        if (force) {
-            avatarImg.attr('src', avatarImg.attr('src'));
+    const userAvatarUrl = getThumbnailUrl('persona', user_avatar);
+    if (force) {
+        const messages = document.querySelectorAll('#chat .mes');
+        for (let i = 0; i < messages.length; i++) {
+            const mes = messages[i];
+            const avatarImg = mes.querySelector('.avatar img');
+            if (!avatarImg) continue;
+            if (mes.getAttribute('is_user') === 'true' && mes.getAttribute('force_avatar') === 'false') {
+                avatarImg.setAttribute('src', userAvatarUrl);
+            } else {
+                avatarImg.setAttribute('src', avatarImg.getAttribute('src') ?? '');
+            }
         }
+        return;
+    }
 
-        if ($(this).attr('is_user') == 'true' && $(this).attr('force_avatar') == 'false') {
-            avatarImg.attr('src', getThumbnailUrl('persona', user_avatar));
+    const userAvatarImgs = document.querySelectorAll('#chat .mes[is_user="true"][force_avatar="false"] .avatar img');
+    for (let i = 0; i < userAvatarImgs.length; i++) {
+        userAvatarImgs[i].setAttribute('src', userAvatarUrl);
+    }
+}
+
+const personaNameCollator = new Intl.Collator();
+const PERSONA_PAGE_SIZE_OPTIONS = [5, 10, 25, 50, 100, 250, 500, 1000];
+const PERSONA_PAGE_SIZE_KEY = 'Personas_PerPage';
+
+/** @type {{ keys: string[], names: string[], sortedAsc: string[], rankByKey: Map<string, number> } | null} */
+let personaSortCache = null;
+
+/**
+ * Returns a cached Intl.Collator ascending sort order and rank lookup for the persona list,
+ * rebuilding only when the avatar list or any persona display name changes.
+ * @param {string[]} sourceKeys Full list of persona avatar ids
+ * @returns {{ keys: string[], names: string[], sortedAsc: string[], rankByKey: Map<string, number> }}
+ */
+function getPersonaSortCache(sourceKeys) {
+    const count = sourceKeys.length;
+    if (personaSortCache && personaSortCache.keys.length === count) {
+        let valid = true;
+        for (let i = 0; i < count; i++) {
+            const key = sourceKeys[i];
+            if (key !== personaSortCache.keys[i] || String(power_user.personas[key] || key) !== personaSortCache.names[i]) {
+                valid = false;
+                break;
+            }
         }
-    });
+        if (valid) {
+            return personaSortCache;
+        }
+    }
+
+    const keys = sourceKeys.slice();
+    const names = new Array(count);
+    const nameByKey = new Map();
+    for (let i = 0; i < count; i++) {
+        const key = keys[i];
+        const name = String(power_user.personas[key] || key);
+        names[i] = name;
+        nameByKey.set(key, name);
+    }
+
+    const sortedAsc = keys.slice().sort((a, b) => personaNameCollator.compare(nameByKey.get(a), nameByKey.get(b)));
+    const rankByKey = new Map();
+    for (let i = 0; i < count; i++) {
+        rankByKey.set(sortedAsc[i], i);
+    }
+
+    personaSortCache = { keys, names, sortedAsc, rankByKey };
+    return personaSortCache;
 }
 
 /**
- * Sort the given personas
+ * Persistent lightweight paginator for #persona_pagination_container.
+ * Preserves pagination.js markup and classes while avoiding full DOM teardown on every search/sort.
+ */
+let personaPaginationUi = null;
+const personaPaginationState = {
+    entities: /** @type {string[]} */ ([]),
+    perPage: 5,
+    currentPage: 1,
+};
+
+/**
+ * Sort the given personas without mutating the caller's source array.
  * @param {string[]} personas - The persona names to sort
- * @returns {string[]} The sorted persona names array, same reference as passed in
+ * @returns {string[]} The sorted persona names array
  */
 function sortPersonas(personas) {
-    const option = $('#persona_sort_order').find(':selected');
-    if (option.attr('value') === 'search') {
-        personas.sort((a, b) => {
+    const sortEl = /** @type {HTMLSelectElement|null} */ (document.getElementById('persona_sort_order'));
+    if (sortEl?.value === 'search') {
+        const sorted = personas === cachedUserAvatars ? personas.slice() : personas;
+        sorted.sort((a, b) => {
             const aScore = personasFilter.getScore(FILTER_TYPES.PERSONA_SEARCH, a);
             const bScore = personasFilter.getScore(FILTER_TYPES.PERSONA_SEARCH, b);
             return (aScore - bScore);
         });
-    } else {
-        personas.sort((a, b) => {
-            const aName = String(power_user.personas[a] || a);
-            const bName = String(power_user.personas[b] || b);
-            return power_user.persona_sort_order === 'asc' ? aName.localeCompare(bName) : bName.localeCompare(aName);
-        });
+        return sorted;
     }
 
-    return personas;
+    const sourceKeys = Array.isArray(cachedUserAvatars) && cachedUserAvatars.length >= personas.length
+        ? cachedUserAvatars
+        : personas;
+    const cache = getPersonaSortCache(sourceKeys);
+
+    if (personas.length === cache.sortedAsc.length) {
+        return power_user.persona_sort_order === 'asc'
+            ? cache.sortedAsc.slice()
+            : cache.sortedAsc.slice().reverse();
+    }
+
+    const dir = power_user.persona_sort_order === 'asc' ? 1 : -1;
+    const rankByKey = cache.rankByKey;
+    const sorted = personas === cachedUserAvatars ? personas.slice() : personas;
+    sorted.sort((a, b) => dir * ((rankByKey.get(a) ?? 0) - (rankByKey.get(b) ?? 0)));
+    return sorted;
 }
 
 /** Checks the state of the current search, and adds/removes the search sorting option accordingly */
 function verifyPersonaSearchSortRule() {
     const searchTerm = personasFilter.getFilterData(FILTER_TYPES.PERSONA_SEARCH);
-    const searchOption = $('#persona_sort_order option[value="search"]');
-    const selector = $('#persona_sort_order');
-    const isHidden = searchOption.attr('hidden') !== undefined;
+    const selector = /** @type {HTMLSelectElement|null} */ (document.getElementById('persona_sort_order'));
+    const searchOption = selector?.querySelector('option[value="search"]');
+    if (!selector || !searchOption) return;
+
+    const isHidden = searchOption.hasAttribute('hidden');
 
     // If we have a search term, we are displaying the sorting option for it
     if (searchTerm && isHidden) {
-        searchOption.removeAttr('hidden');
-        selector.val(searchOption.attr('value'));
-        flashHighlight(selector);
+        searchOption.removeAttribute('hidden');
+        selector.value = 'search';
+        flashHighlight($(selector));
     }
     // If search got cleared, we make sure to hide the option and go back to the one before
-    if (!searchTerm) {
-        searchOption.attr('hidden', '');
-        selector.val(power_user.persona_sort_order);
+    if (!searchTerm && !isHidden) {
+        searchOption.setAttribute('hidden', '');
+        selector.value = power_user.persona_sort_order;
+    }
+}
+
+const PERSONA_DESC_PREVIEW_MAX_LEN = 400;
+
+/**
+ * Formats a persona description for the clamped 3-line card preview without dumping
+ * hundreds of kilobytes of offscreen text into the DOM layout engine.
+ * @param {string} rawDesc Full description or fallback text
+ * @returns {string} Clamped preview text with 3-row padding when needed
+ */
+function formatPersonaCardDescription(rawDesc) {
+    const preview = rawDesc.length > PERSONA_DESC_PREVIEW_MAX_LEN
+        ? rawDesc.slice(0, PERSONA_DESC_PREVIEW_MAX_LEN)
+        : rawDesc;
+    let newlineCount = 0;
+    for (let i = 0; i < preview.length && newlineCount < 2; i++) {
+        if (preview.charCodeAt(i) === 10) newlineCount++;
+    }
+    return newlineCount < 2 ? preview + '\n\xa0\n\xa0' : preview;
+}
+
+/**
+ * Updates the cached description preview element on a pooled persona card entry.
+ * @param {{ descEl: Element|null, lastDesc: string|null, lastHasDesc: boolean|null }} entry Pooled card entry
+ * @param {string} rawDesc Full description or fallback text
+ * @param {boolean} hasDesc Whether the persona has a non-empty description
+ */
+function syncPersonaCardDescription(entry, rawDesc, hasDesc) {
+    if (entry.lastDesc !== rawDesc || entry.lastHasDesc !== hasDesc) {
+        entry.lastDesc = rawDesc;
+        entry.lastHasDesc = hasDesc;
+        if (entry.descEl) {
+            entry.descEl.textContent = formatPersonaCardDescription(rawDesc);
+            entry.descEl.classList.toggle('text_muted', !hasDesc);
+        }
     }
 }
 
 /**
- * Gets a rendered avatar block.
- * @param {string} avatarId Avatar file name
- * @returns {JQuery<HTMLElement>} Avatar block
+ * Applies default, lock, and selection CSS classes to a persona card element.
+ * @param {Element} cardEl Avatar container element
+ * @param {string|null} avatarId Persona avatar id
+ * @param {string|null} activeCharAvatar Cached avatar id of the currently selected character
  */
-function getUserAvatarBlock(avatarId) {
-    const template = $('#user_avatar_template .avatar-container').clone();
-    const personaName = power_user.personas[avatarId];
-    const personaDescription = power_user.persona_descriptions[avatarId]?.description;
-    const personaTitle = power_user.persona_descriptions[avatarId]?.title;
-
-    template.find('.ch_name').text(personaName || '[Unnamed Persona]');
-    template.find('.ch_description').text(personaDescription || $('#user_avatar_block').attr('no_desc_text')).toggleClass('text_muted', !personaDescription);
-    template.find('.ch_additional_info').text(personaTitle || '');
-    template.attr('data-avatar-id', avatarId);
-    template.find('.avatar').attr('data-avatar-id', avatarId).attr('title', avatarId);
-    template.toggleClass('default_persona', avatarId === power_user.default_persona);
-    const avatarUrl = getThumbnailUrl('persona', avatarId, isFirefox());
-    template.find('img').attr('src', avatarUrl);
-
-    // Make sure description block has at least three rows. Otherwise height looks inconsistent. I don't have a better idea for this.
-    const currentText = template.find('.ch_description').text();
-    if (currentText.split('\n').length < 3) {
-        template.find('.ch_description').text(currentText + '\n\xa0\n\xa0');
+function applyPersonaCardState(cardEl, avatarId, activeCharAvatar) {
+    const connections = avatarId ? power_user.persona_descriptions[avatarId]?.connections : null;
+    let hasCharLock = false;
+    if (connections && connections.length > 0) {
+        for (let i = 0; i < connections.length; i++) {
+            const c = connections[i];
+            if ((!selected_group && c.type === 'character' && c.id === activeCharAvatar)
+                || (selected_group && c.type === 'group' && c.id === selected_group)) {
+                hasCharLock = true;
+                break;
+            }
+        }
     }
 
-    $('#user_avatar_block').append(template);
-    return template;
+    const cl = cardEl.classList;
+    cl.toggle('default_persona', Boolean(avatarId) && avatarId === power_user.default_persona);
+    cl.toggle('locked_to_chat', Boolean(avatarId) && chat_metadata.persona === avatarId);
+    cl.toggle('locked_to_character', hasCharLock);
+    cl.toggle('selected', Boolean(avatarId) && avatarId === user_avatar);
+}
+
+/**
+ * Gets a pooled and updated avatar block element.
+ * @param {string} avatarId Avatar file name
+ * @param {string|null} [activeCharAvatar] Cached avatar id of the currently selected character
+ * @returns {HTMLElement} Avatar block
+ */
+function getUserAvatarBlock(avatarId, activeCharAvatar = null) {
+    let entry = personaCardPool.get(avatarId);
+    if (!entry) {
+        if (!cachedAvatarTemplate) {
+            cachedAvatarTemplate = document.querySelector('#user_avatar_template .avatar-container');
+        }
+        if (cachedNoDescText === null) {
+            cachedNoDescText = document.getElementById('user_avatar_block')?.getAttribute('no_desc_text') || '';
+        }
+
+        const el = /** @type {HTMLElement} */ (cachedAvatarTemplate.cloneNode(true));
+        const nameEl = el.querySelector('.ch_name');
+        const descEl = el.querySelector('.ch_description');
+        const infoEl = el.querySelector('.ch_additional_info');
+        const avatarEl = el.querySelector('.avatar');
+        const imgEl = el.querySelector('img');
+
+        el.setAttribute('data-avatar-id', avatarId);
+        if (avatarEl) {
+            avatarEl.setAttribute('data-avatar-id', avatarId);
+            avatarEl.setAttribute('title', avatarId);
+        }
+        if (imgEl) {
+            imgEl.setAttribute('src', getThumbnailUrl('persona', avatarId, isFirefox()));
+        }
+
+        entry = { el, nameEl, descEl, infoEl, lastName: null, lastDesc: null, lastHasDesc: null, lastTitle: null };
+        personaCardPool.set(avatarId, entry);
+    }
+
+    const personaName = power_user.personas[avatarId] || '[Unnamed Persona]';
+    const descriptor = power_user.persona_descriptions[avatarId];
+    const personaDescription = descriptor?.description;
+    const hasDesc = Boolean(personaDescription);
+    const rawDesc = personaDescription || cachedNoDescText;
+    const personaTitle = descriptor?.title || '';
+
+    if (entry.lastName !== personaName) {
+        entry.lastName = personaName;
+        if (entry.nameEl) entry.nameEl.textContent = personaName;
+    }
+    syncPersonaCardDescription(entry, rawDesc, hasDesc);
+    if (entry.lastTitle !== personaTitle) {
+        entry.lastTitle = personaTitle;
+        if (entry.infoEl) entry.infoEl.textContent = personaTitle;
+    }
+
+    applyPersonaCardState(entry.el, avatarId, activeCharAvatar);
+
+    return entry.el;
+}
+
+/**
+ * Ensures the persistent persona pagination controls are mounted inside #persona_pagination_container.
+ * @param {number} perPage Current page size
+ * @returns {{ root: HTMLDivElement, navEl: HTMLDivElement, firstEl: HTMLLIElement, prevEl: HTMLLIElement, nextEl: HTMLLIElement, lastEl: HTMLLIElement, sizeSelect: HTMLSelectElement, lastNavText: string }|null}
+ */
+function ensurePersonaPaginationUi(perPage) {
+    const container = document.getElementById('persona_pagination_container');
+    if (!container) return null;
+
+    if (personaPaginationUi && personaPaginationUi.root.isConnected) {
+        return personaPaginationUi;
+    }
+
+    const root = document.createElement('div');
+    root.className = 'paginationjs';
+
+    const navEl = document.createElement('div');
+    navEl.className = 'paginationjs-nav J-paginationjs-nav';
+
+    const pagesEl = document.createElement('div');
+    pagesEl.className = 'paginationjs-pages';
+    const ul = document.createElement('ul');
+
+    const makeBtn = (cls, text, title, onClick) => {
+        const li = document.createElement('li');
+        li.className = cls;
+        li.title = title;
+        const a = document.createElement('a');
+        a.textContent = text;
+        li.appendChild(a);
+        li.addEventListener('click', (e) => {
+            e.preventDefault();
+            if (!li.classList.contains('disabled')) onClick();
+        });
+        ul.appendChild(li);
+        return li;
+    };
+
+    const firstEl = makeBtn('paginationjs-first J-paginationjs-first', '«', t`First page`, () => renderPersonaPage(1));
+    const prevEl = makeBtn('paginationjs-prev J-paginationjs-previous', '<', t`Previous page`, () => renderPersonaPage(personaPaginationState.currentPage - 1));
+    const nextEl = makeBtn('paginationjs-next J-paginationjs-next', '>', t`Next page`, () => renderPersonaPage(personaPaginationState.currentPage + 1));
+    const lastEl = makeBtn('paginationjs-last J-paginationjs-last', '»', t`Last page`, () => {
+        const totalPages = Math.max(1, Math.ceil(personaPaginationState.entities.length / personaPaginationState.perPage));
+        renderPersonaPage(totalPages);
+    });
+
+    pagesEl.appendChild(ul);
+
+    const sizeChangerEl = document.createElement('div');
+    sizeChangerEl.className = 'paginationjs-size-changer';
+    const sizeSelect = document.createElement('select');
+    sizeSelect.className = 'J-paginationjs-size-select';
+
+    const options = PERSONA_PAGE_SIZE_OPTIONS.includes(perPage)
+        ? PERSONA_PAGE_SIZE_OPTIONS
+        : [...PERSONA_PAGE_SIZE_OPTIONS, perPage].sort((a, b) => a - b);
+    for (const size of options) {
+        const opt = document.createElement('option');
+        opt.value = String(size);
+        opt.textContent = `${size} ${t`/ page`}`;
+        opt.selected = size === perPage;
+        sizeSelect.appendChild(opt);
+    }
+    sizeSelect.addEventListener('change', () => {
+        const nextSize = Number(sizeSelect.value) || 5;
+        accountStorage.setItem(PERSONA_PAGE_SIZE_KEY, String(nextSize));
+        personaPaginationState.perPage = nextSize;
+        renderPersonaPage(1);
+    });
+    sizeChangerEl.appendChild(sizeSelect);
+
+    root.append(navEl, pagesEl, sizeChangerEl);
+    container.replaceChildren(root);
+
+    personaPaginationUi = { root, navEl, firstEl, prevEl, nextEl, lastEl, sizeSelect, lastNavText: '' };
+    return personaPaginationUi;
+}
+
+/**
+ * Renders a single page of persona cards and updates pagination controls in place.
+ * @param {number} page 1-based page number
+ */
+function renderPersonaPage(page) {
+    const { entities, perPage } = personaPaginationState;
+    const total = entities.length;
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
+    const clampedPage = Math.min(Math.max(1, page), totalPages);
+    personaPaginationState.currentPage = clampedPage;
+
+    const start = (clampedPage - 1) * perPage;
+    const end = Math.min(start + perPage, total);
+
+    const ui = ensurePersonaPaginationUi(perPage);
+    if (ui) {
+        const rangeStart = total > 0 ? start + 1 : 0;
+        const navText = `${rangeStart}-${end} .. ${total}`;
+        if (ui.lastNavText !== navText) {
+            ui.lastNavText = navText;
+            ui.navEl.textContent = navText;
+        }
+        const atFirst = clampedPage <= 1;
+        const atLast = clampedPage >= totalPages;
+        ui.firstEl.classList.toggle('disabled', atFirst);
+        ui.prevEl.classList.toggle('disabled', atFirst);
+        ui.nextEl.classList.toggle('disabled', atLast);
+        ui.lastEl.classList.toggle('disabled', atLast);
+        const perPageStr = String(perPage);
+        if (ui.sizeSelect.value !== perPageStr) {
+            if (!Array.from(ui.sizeSelect.options).some(opt => opt.value === perPageStr)) {
+                const opt = document.createElement('option');
+                opt.value = perPageStr;
+                opt.textContent = `${perPage} ${t`/ page`}`;
+                ui.sizeSelect.appendChild(opt);
+            }
+            ui.sizeSelect.value = perPageStr;
+        }
+    }
+
+    const listEl = document.getElementById('user_avatar_block');
+    if (listEl) {
+        const activeCharAvatar = !selected_group ? (characters[Number(this_chid)]?.avatar ?? null) : null;
+        const fragment = document.createDocumentFragment();
+        for (let i = start; i < end; i++) {
+            fragment.appendChild(getUserAvatarBlock(entities[i], activeCharAvatar));
+        }
+        const shouldResetScroll = listEl.scrollTop !== 0;
+        listEl.replaceChildren(fragment);
+        if (shouldResetScroll) {
+            listEl.scrollTop = 0;
+        }
+    }
+}
+
+/**
+ * Renders the persona list synchronously from an avatar array using pooled card nodes.
+ * @param {string[]} allEntities Full list of avatar file names
+ * @param {string} [openPageAt=''] Item to open the pagination at
+ * @param {boolean} [updatePanelState=false] Whether to also refresh right-hand lock buttons and info block
+ */
+function renderUserAvatars(allEntities, openPageAt = '', updatePanelState = false) {
+    // Before printing the personas, we check if we should enable/disable search sorting
+    verifyPersonaSearchSortRule();
+
+    const entities = sortPersonas(personasFilter.applyFilters(allEntities));
+
+    const perPage = Number(accountStorage.getItem(PERSONA_PAGE_SIZE_KEY)) || 5;
+    const totalPages = Math.max(1, Math.ceil(entities.length / perPage));
+    let initialPage = personaPaginationState.currentPage || 1;
+    if (openPageAt) {
+        const openIndex = entities.indexOf(openPageAt);
+        if (openIndex !== -1) {
+            initialPage = Math.floor(openIndex / perPage) + 1;
+        }
+    }
+    if (initialPage > totalPages) {
+        initialPage = totalPages;
+    }
+
+    personaPaginationState.entities = entities;
+    personaPaginationState.perPage = perPage;
+    renderPersonaPage(initialPage);
+
+    if (updatePanelState) {
+        updatePersonaUIStates({ updateCards: false });
+    }
 }
 
 /**
@@ -314,6 +695,8 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
         return cachedUserAvatars;
     }
 
+    const renderSeq = doRender ? ++userAvatarsRenderSeq : 0;
+
     const response = await fetch('/api/avatars/get', {
         method: 'POST',
         headers: getRequestHeaders({ omitContentType: true }),
@@ -328,67 +711,24 @@ export async function getUserAvatars(doRender = true, openPageAt = '') {
         cachedUserAvatars = allEntities;
         cachedUserAvatarsAt = Date.now();
 
-        if (!doRender) {
+        const liveAvatars = new Set(allEntities);
+        for (const key of personaCardPool.keys()) {
+            if (!liveAvatars.has(key)) {
+                personaCardPool.delete(key);
+            }
+        }
+
+        if (!doRender || renderSeq !== userAvatarsRenderSeq) {
             return allEntities;
         }
 
         // If any persona is missing from the power user settings, we add it
         await addMissingPersonas(allEntities);
-        // Before printing the personas, we check if we should enable/disable search sorting
-        verifyPersonaSearchSortRule();
+        if (renderSeq !== userAvatarsRenderSeq) {
+            return allEntities;
+        }
 
-        let entities = personasFilter.applyFilters(allEntities);
-        entities = sortPersonas(entities);
-
-        const storageKey = 'Personas_PerPage';
-        const listId = '#user_avatar_block';
-        const perPage = Number(accountStorage.getItem(storageKey)) || 5;
-        const sizeChangerOptions = [5, 10, 25, 50, 100, 250, 500, 1000];
-
-        $('#persona_pagination_container').pagination({
-            dataSource: entities,
-            pageSize: perPage,
-            sizeChangerOptions,
-            pageRange: 1,
-            pageNumber: savePersonasPage || 1,
-            position: 'top',
-            showPageNumbers: false,
-            showSizeChanger: true,
-            formatSizeChanger: renderPaginationDropdown(perPage, sizeChangerOptions),
-            prevText: '<',
-            nextText: '>',
-            formatNavigator: PAGINATION_TEMPLATE,
-            showNavigator: true,
-            callback: function (data) {
-                $(listId).empty();
-                for (const item of data) {
-                    $(listId).append(getUserAvatarBlock(item));
-                }
-                updatePersonaUIStates();
-                localizePagination($('#persona_pagination_container'));
-            },
-            afterSizeSelectorChange: function (e, size) {
-                accountStorage.setItem(storageKey, e.target.value);
-                paginationDropdownChangeHandler(e, size);
-            },
-            afterPaging: function (e) {
-                savePersonasPage = e;
-            },
-            afterRender: function () {
-                $(listId).scrollTop(0);
-            },
-        });
-
-        navigateToAvatar = (avatarId) => {
-            const avatarIndex = entities.indexOf(avatarId);
-            const page = Math.floor(avatarIndex / perPage) + 1;
-
-            if (avatarIndex !== -1) {
-                $('#persona_pagination_container').pagination('go', page);
-            }
-        };
-
-        openPageAt && navigateToAvatar(openPageAt);
+        renderUserAvatars(allEntities, openPageAt, true);
 
         return allEntities;
     }
@@ -424,7 +764,11 @@ async function uploadUserAvatar(url, name) {
 
     // Get the actual path from the response
     const data = await response.json();
-    await getUserAvatars(true, data?.path || name);
+    const targetPath = String(data?.path || name || '');
+    if (targetPath && personaCardPool.has(targetPath)) {
+        await invalidatePersonaCardAvatar(targetPath);
+    }
+    await getUserAvatars(true, targetPath);
 }
 
 async function changeUserAvatar(e) {
@@ -480,9 +824,7 @@ async function changeUserAvatar(e) {
 
         // If the user uploaded a new avatar, we want to make sure it's not cached
         if (overwriteName && dataPath) {
-            await fetch(getUserAvatar(String(dataPath)), { cache: 'reload' });
-            await fetch(getThumbnailUrl('persona', String(dataPath)), { cache: 'reload' });
-            reloadUserAvatar(true);
+            await invalidatePersonaCardAvatar(String(dataPath));
         }
 
         if (!overwriteName && dataPath) {
@@ -663,8 +1005,10 @@ const countPersonaDescriptionTokens = debounce(async () => {
 
 /**
  * Updates the UI for the Persona Management page with the current persona values
+ * @param {object} [options={}] Optional settings
+ * @param {boolean} [options.updateUi=true] Whether to also refresh persona card and lock button states
  */
-export function setPersonaDescription() {
+export function setPersonaDescription({ updateUi = true } = {}) {
     $('#your_name').text(name1);
 
     if (power_user.persona_description_position === persona_description_positions.AFTER_CHAR) {
@@ -685,7 +1029,9 @@ export function setPersonaDescription() {
     $('#persona_lore_button').toggleClass('world_set', !!power_user.persona_description_lorebook);
     countPersonaDescriptionTokens();
 
-    updatePersonaUIStates();
+    if (updateUi) {
+        updatePersonaUIStates();
+    }
     updatePersonaConnectionsAvatarList();
 }
 
@@ -878,7 +1224,7 @@ async function editPersonaTitle(popup, avatarId, currentTitle) {
     if (!newTitle && currentTitle) {
         console.log(`Removed persona title for ${avatarId}`);
         delete power_user.persona_descriptions[avatarId].title;
-        await getUserAvatars(true, avatarId);
+        await refreshPersonaList(avatarId, true);
         saveSettingsDebounced();
         await eventSource.emit(event_types.PERSONA_UPDATED, avatarId);
         return;
@@ -887,7 +1233,7 @@ async function editPersonaTitle(popup, avatarId, currentTitle) {
     if (newTitle !== currentTitle) {
         power_user.persona_descriptions[avatarId].title = newTitle;
         console.log(`Updated persona title for ${avatarId} to ${newTitle}`);
-        await getUserAvatars(true, avatarId);
+        await refreshPersonaList(avatarId, true);
         saveSettingsDebounced();
         await eventSource.emit(event_types.PERSONA_UPDATED, avatarId);
         return;
@@ -926,9 +1272,8 @@ async function renamePersona(avatarId) {
 
     saveSettingsDebounced();
     await eventSource.emit(event_types.PERSONA_RENAMED, { avatarId, oldName: currentName, newName });
-    await getUserAvatars(true, avatarId);
-    updatePersonaUIStates();
-    setPersonaDescription();
+    await refreshPersonaList(avatarId, true);
+    setPersonaDescription({ updateUi: false });
     return true;
 }
 
@@ -938,9 +1283,10 @@ async function renamePersona(avatarId) {
  * @param {boolean} [options.toastPersonaNameChange=true] - Whether to show a toast when the persona name is changed
  * @param {boolean} [options.allowAutoLock=true] - Whether persona auto-lock may update the current chat
  * @param {boolean} [options.persistSettings=true] - Whether changes should schedule a global settings save
+ * @param {boolean} [options.updateUi=true] - Whether to refresh persona card and lock button states
  * @returns {Promise<void>}
  */
-async function selectCurrentPersona({ toastPersonaNameChange = true, allowAutoLock = true, persistSettings = true } = {}) {
+async function selectCurrentPersona({ toastPersonaNameChange = true, allowAutoLock = true, persistSettings = true, updateUi = true } = {}) {
     const personaName = power_user.personas[user_avatar];
     if (personaName) {
         const shouldAutoLock = allowAutoLock && power_user.persona_auto_lock && user_avatar !== chat_metadata.persona;
@@ -978,9 +1324,7 @@ async function selectCurrentPersona({ toastPersonaNameChange = true, allowAutoLo
             };
         }
 
-        setPersonaDescription();
-
-        // Update the locked persona if setting is enabled
+        // Apply auto-lock before updating UI so card/button states only need one pass
         if (shouldAutoLock) {
             chat_metadata.persona = user_avatar;
             console.log(`Auto locked persona to ${user_avatar}`);
@@ -988,8 +1332,9 @@ async function selectCurrentPersona({ toastPersonaNameChange = true, allowAutoLo
                 toastr.success(t`Persona ${personaName} selected and auto-locked to current chat`, t`Persona Selected`);
             }
             saveMetadataDebounced();
-            updatePersonaUIStates();
         }
+
+        setPersonaDescription({ updateUi });
 
         // As the last step, inform user if the persona is only temporarily chosen
         if (toastPersonaNameChange && power_user.persona_show_notifications && !isPersonaPanelOpen()) {
@@ -1274,9 +1619,12 @@ async function onPersonaDescriptionInput() {
         object.description = power_user.persona_description;
     }
 
-    $(`.avatar-container[data-avatar-id="${user_avatar}"] .ch_description`)
-        .text(power_user.persona_description || $('#user_avatar_block').attr('no_desc_text'))
-        .toggleClass('text_muted', !power_user.persona_description);
+    const pooled = personaCardPool.get(user_avatar);
+    if (pooled) {
+        const hasDesc = Boolean(power_user.persona_description);
+        const rawDesc = power_user.persona_description || cachedNoDescText || '';
+        syncPersonaCardDescription(pooled, rawDesc, hasDesc);
+    }
     saveSettingsDebounced();
 
     if (power_user.personas[user_avatar]) {
@@ -1453,8 +1801,7 @@ async function toggleDefaultPersona(avatarId, { quiet = false } = {}) {
     }
 
     saveSettingsDebounced();
-    await getUserAvatars(true, avatarId);
-    updatePersonaUIStates();
+    await refreshPersonaList(avatarId, true);
 }
 
 /**
@@ -1495,26 +1842,28 @@ function getPersonaStates(avatarId) {
  * Additionally, it manages the display of temporary persona lock information.
  * @param {Object} [options={}] - Optional settings
  * @param {boolean} [options.navigateToCurrent=false] - Whether to navigate to the current persona in the persona list
+ * @param {boolean} [options.updateCards=true] - Whether to update card classes in #user_avatar_block
  */
-
-function updatePersonaUIStates({ navigateToCurrent = false } = {}) {
+function updatePersonaUIStates({ navigateToCurrent = false, updateCards = true } = {}) {
     // Workspace activation restores persona state after CHAT_CHANGED. Avoid a
     // redundant full persona-panel refresh while that event is suppressed.
     if (personaAutoSelectionSuppressionDepth > 0) return;
 
-    if (navigateToCurrent) {
-        navigateToAvatar(user_avatar);
-    }
+    const switchedPage = navigateToCurrent && navigateToAvatar(user_avatar);
 
-    // Update the persona list
-    $('#user_avatar_block .avatar-container').each(function () {
-        const avatarId = $(this).attr('data-avatar-id');
-        const states = getPersonaStates(avatarId);
-        $(this).toggleClass('default_persona', states.default);
-        $(this).toggleClass('locked_to_chat', states.locked.chat);
-        $(this).toggleClass('locked_to_character', states.locked.character);
-        $(this).toggleClass('selected', avatarId === user_avatar);
-    });
+    // Update the persona list (skip when a page switch or render just updated every mounted card)
+    if (updateCards && !switchedPage) {
+        const listEl = document.getElementById('user_avatar_block');
+        if (listEl) {
+            const activeCharAvatar = !selected_group ? (characters[Number(this_chid)]?.avatar ?? null) : null;
+            const children = listEl.children;
+            for (let i = 0; i < children.length; i++) {
+                const card = children[i];
+                if (!card.classList.contains('avatar-container')) continue;
+                applyPersonaCardState(card, card.getAttribute('data-avatar-id'), activeCharAvatar);
+            }
+        }
+    }
 
     // Buttons for the persona panel on the right
     const personaStates = getPersonaStates(user_avatar);
@@ -2107,9 +2456,7 @@ async function uploadPersonaAvatar(avatarId, base64Data, { resizePrompt = false 
         }
 
         // Cache bust for the updated avatar
-        await fetch(getUserAvatar(avatarId), { cache: 'reload' });
-        await fetch(getThumbnailUrl('persona', avatarId), { cache: 'reload' });
-        reloadUserAvatar(true);
+        await invalidatePersonaCardAvatar(avatarId);
         return true;
     } catch (error) {
         console.error('Error uploading persona avatar:', error);
@@ -3006,7 +3353,7 @@ export async function initPersonas() {
         const value = String($(this).val());
         // Save sort order, but do not save search sorting, as this is a temporary sorting option
         if (value !== 'search') power_user.persona_sort_order = value;
-        getUserAvatars(true, user_avatar);
+        refreshPersonaList(user_avatar);
         saveSettingsDebounced();
     });
     $('#persona_grid_toggle').on('click', () => {
@@ -3015,26 +3362,22 @@ export async function initPersonas() {
         switchPersonaGridView();
     });
 
-    const debouncedPersonaSearch = debounce((searchQuery) => {
-        personasFilter.setFilterData(FILTER_TYPES.PERSONA_SEARCH, searchQuery);
-    });
-
     $('#persona_search_bar').on('input', function () {
         const searchQuery = String($(this).val());
-        debouncedPersonaSearch(searchQuery);
+        personasFilter.setFilterData(FILTER_TYPES.PERSONA_SEARCH, searchQuery);
     });
 
     $('#sync_name_button').on('click', async () => await syncUserNameToPersona());
     $('#avatar_upload_file').on('change', changeUserAvatar);
 
-    $(document).on('click', '#user_avatar_block .avatar-container', async function () {
+    $('#user_avatar_block').on('click', '.avatar-container', async function () {
         const imgfile = $(this).attr('data-avatar-id');
         await setUserAvatar(imgfile);
     });
 
     $('#persona_rename_button').on('click', () => renamePersona(user_avatar));
 
-    $(document).on('click', '#user_avatar_block .avatar_upload', function () {
+    $('#user_avatar_block').on('click', '.avatar_upload', function () {
         $('#avatar_upload_overwrite').val('');
         $('#avatar_upload_file').trigger('click');
     });

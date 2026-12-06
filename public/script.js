@@ -101,6 +101,7 @@ import {
     setLayoutPlusPlusPanelWidth,
     LAYOUT_PLUS_PLUS_PANEL_MIN_WIDTH,
     getLayoutPlusPlusEffectivePanelMaxWidth,
+    syncLayoutPlusPlusBodyClasses,
 } from './scripts/power-user.js';
 
 import {
@@ -15372,6 +15373,7 @@ function beginLeftTabLayoutTransition(duration, easing, { includeCharacterPanel 
             return;
         }
         pendingLeftTabLayoutTransition = null;
+        syncLayoutPlusPlusBodyClasses();
 
         const animations = [];
         for (const { element, animateWidth, centerWhenNarrower } of layoutTargets) {
@@ -15998,6 +16000,22 @@ function initCharacterSearch() {
     });
 }
 
+/**
+ * Binds direct input listeners to static slider controls and syncs their paired counter inputs.
+ * @param {{ sliderId: string, counterId: string, format: (val: any) => any, setValue: (val: any) => void }[]} sliders
+ */
+export function bindSliders(sliders) {
+    sliders.forEach(slider => {
+        const $counter = $(slider.counterId);
+        $(slider.sliderId).on('input', function () {
+            const value = $(this).val();
+            slider.setValue(value);
+            $counter.val(slider.format(value));
+            saveSettingsDebounced();
+        });
+    });
+}
+
 // MARK: DOM Handlers Start
 jQuery(async function () {
     setupLayoutPlusPlusPanelResizing();
@@ -16018,10 +16036,11 @@ jQuery(async function () {
             $('#send_textarea').trigger('focus');
         }
     });
+    const sendTextareaFocusValidIDs = new Set(['options_button', 'send_but', 'mes_impersonate', 'mes_continue', 'send_textarea', 'option_regenerate', 'option_continue']);
     $(document).on('click', event => {
-        if ($(':focus').attr('id') !== 'send_textarea') {
-            var validIDs = ['options_button', 'send_but', 'mes_impersonate', 'mes_continue', 'send_textarea', 'option_regenerate', 'option_continue'];
-            if (!validIDs.includes($(event.target).attr('id'))) {
+        if (document.activeElement?.id !== 'send_textarea') {
+            const targetId = event.target instanceof Element ? (event.target.id || event.target.closest('[id]')?.id) : undefined;
+            if (!sendTextareaFocusValidIDs.has(targetId)) {
                 S_TAPreviouslyFocused = false;
             }
         } else {
@@ -16743,15 +16762,7 @@ jQuery(async function () {
         },
     ];
 
-    sliders.forEach(slider => {
-        $(document).on('input', slider.sliderId, function () {
-            const value = $(this).val();
-            const formattedValue = slider.format(value);
-            slider.setValue(value);
-            $(slider.counterId).val(formattedValue);
-            saveSettingsDebounced();
-        });
-    });
+    bindSliders(sliders);
 
     //////////////////////////////////////////////////////////////
 

@@ -7605,6 +7605,16 @@ body.layout-plus-plus #groupMemberSpeakPopout {
     gap: 10px;
 }
 
+#user_avatar_block .avatar-container {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 84px;
+}
+
+#user_avatar_block.gridView .avatar-container {
+    contain-intrinsic-inline-size: auto 100px;
+    contain-intrinsic-block-size: auto 130px;
+}
+
 /* Main structure for the model cards */
 .model-card {
     display: flex;

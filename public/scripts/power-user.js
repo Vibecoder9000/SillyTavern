@@ -732,6 +732,10 @@ async function getLayoutPlusPlusCssText() {
                 throw new Error(`Failed to load Layout++ CSS: ${response.status}`);
             }
             return response.text();
+        })
+        .catch(error => {
+            layoutPlusPlusCssTextPromise = null;
+            throw error;
         });
 
     return await layoutPlusPlusCssTextPromise;
@@ -739,23 +743,141 @@ async function getLayoutPlusPlusCssText() {
 
 async function applyLayoutPlusPlusStyles(enabled) {
     const styleId = 'layout-plus-plus-runtime';
-    let style = document.getElementById(styleId);
+    const staticLink = /** @type {HTMLLinkElement|null} */ (document.querySelector('link[rel="stylesheet"][href$="layout-plus-plus.css"]'));
+    if (staticLink) {
+        staticLink.disabled = true;
+    }
 
     if (!enabled) {
-        style?.remove();
+        document.getElementById(styleId)?.remove();
         return;
     }
 
     const cssText = await getLayoutPlusPlusCssText();
 
+    let style = document.getElementById(styleId);
     if (!style) {
         style = document.createElement('style');
-        style.setAttribute('type', 'text/css');
-        style.setAttribute('id', styleId);
+        style.id = styleId;
     }
 
-    style.textContent = cssText;
+    if (style.textContent !== cssText) {
+        style.textContent = cssText;
+    }
     document.head.appendChild(style);
+}
+
+const LAYOUT_PLUS_PLUS_OBSERVED_TARGETS = [
+    { id: 'right-nav-panel', attributes: ['class', 'data-menu-type'] },
+    { id: 'left-nav-panel', attributes: ['class'] },
+    { id: 'floatingPrompt', attributes: ['class', 'style'] },
+    { id: 'cfgConfig', attributes: ['class', 'style'] },
+    { id: 'logprobsViewer', attributes: ['class', 'style'] },
+    { id: 'expression-image', attributes: ['src'] },
+    { id: 'stcdx--codex', attributes: ['class'] },
+];
+const LAYOUT_PLUS_PLUS_BODY_CLASSES = [
+    'lpp-codex-active',
+    'lpp-codex-root-active',
+    'lpp-char-panel-open',
+    'lpp-char-panel-grid',
+    'lpp-char-panel-closed',
+    'lpp-settings-panel-open',
+    'lpp-settings-panel-closed',
+    'lpp-expression-active',
+    'lpp-zoomed-avatar',
+    'lpp-authors-note-open',
+    'lpp-cfg-open',
+    'lpp-logprobs-open',
+];
+let layoutPlusPlusObservedElements = new WeakSet();
+let layoutPlusPlusAttrObserver = null;
+let layoutPlusPlusChildObserver = null;
+
+function isLayoutPlusPlusDrawerOpen(el) {
+    return Boolean(el?.classList.contains('openDrawer') && !el.classList.contains('left-tab-closing'));
+}
+
+function isLayoutPlusPlusDrawerClosed(el) {
+    return Boolean(el && (el.classList.contains('closedDrawer') || el.classList.contains('left-tab-closing')));
+}
+
+function isLayoutPlusPlusFloatingOpen(el) {
+    return Boolean(el && el.style.display === 'flex' && el.style.opacity === '1' && !el.classList.contains('maximized'));
+}
+
+export function syncLayoutPlusPlusBodyClasses() {
+    const body = document.body;
+    if (!body) {
+        return;
+    }
+
+    const rightPanel = document.getElementById('right-nav-panel');
+    const rightOpen = isLayoutPlusPlusDrawerOpen(rightPanel);
+    const leftPanel = document.getElementById('left-nav-panel');
+
+    const codex = document.getElementById('stcdx--codex');
+    const codexActive = Boolean(codex?.classList.contains('stcdx--active'));
+    const codexRootActive = Boolean(codexActive && codex.classList.contains('stcdx--root') && codex.classList.contains('stcdx--codex'));
+
+    const exprImg = document.getElementById('expression-image');
+
+    body.classList.toggle('lpp-codex-active', codexActive);
+    body.classList.toggle('lpp-codex-root-active', codexRootActive);
+    body.classList.toggle('lpp-char-panel-open', rightOpen);
+    body.classList.toggle('lpp-char-panel-grid', rightOpen && rightPanel?.dataset.menuType === 'characters');
+    body.classList.toggle('lpp-char-panel-closed', isLayoutPlusPlusDrawerClosed(rightPanel));
+    body.classList.toggle('lpp-settings-panel-open', isLayoutPlusPlusDrawerOpen(leftPanel));
+    body.classList.toggle('lpp-settings-panel-closed', isLayoutPlusPlusDrawerClosed(leftPanel));
+    body.classList.toggle('lpp-expression-active', Boolean(exprImg?.getAttribute('src')));
+    body.classList.toggle('lpp-zoomed-avatar', Boolean(document.querySelector('body > .zoomed_avatar.draggable')));
+    body.classList.toggle('lpp-authors-note-open', isLayoutPlusPlusFloatingOpen(document.getElementById('floatingPrompt')));
+    body.classList.toggle('lpp-cfg-open', isLayoutPlusPlusFloatingOpen(document.getElementById('cfgConfig')));
+    body.classList.toggle('lpp-logprobs-open', isLayoutPlusPlusFloatingOpen(document.getElementById('logprobsViewer')));
+}
+
+function attachLayoutPlusPlusElementObservers() {
+    if (!layoutPlusPlusAttrObserver) {
+        return;
+    }
+    for (const { id, attributes } of LAYOUT_PLUS_PLUS_OBSERVED_TARGETS) {
+        const el = document.getElementById(id);
+        if (el && !layoutPlusPlusObservedElements.has(el)) {
+            layoutPlusPlusObservedElements.add(el);
+            layoutPlusPlusAttrObserver.observe(el, {
+                attributes: true,
+                attributeFilter: attributes,
+            });
+        }
+    }
+    const exprHolder = document.getElementById('expression-holder');
+    if (exprHolder && layoutPlusPlusChildObserver && !layoutPlusPlusObservedElements.has(exprHolder)) {
+        layoutPlusPlusObservedElements.add(exprHolder);
+        layoutPlusPlusChildObserver.observe(exprHolder, { childList: true, subtree: true });
+    }
+}
+
+function ensureLayoutPlusPlusObservers() {
+    if (!layoutPlusPlusAttrObserver) {
+        layoutPlusPlusAttrObserver = new MutationObserver(syncLayoutPlusPlusBodyClasses);
+    }
+    if (!layoutPlusPlusChildObserver && document.body) {
+        layoutPlusPlusChildObserver = new MutationObserver(() => {
+            attachLayoutPlusPlusElementObservers();
+            syncLayoutPlusPlusBodyClasses();
+        });
+        layoutPlusPlusChildObserver.observe(document.body, { childList: true });
+    }
+    attachLayoutPlusPlusElementObservers();
+}
+
+function disconnectLayoutPlusPlusObservers() {
+    layoutPlusPlusAttrObserver?.disconnect();
+    layoutPlusPlusAttrObserver = null;
+    layoutPlusPlusChildObserver?.disconnect();
+    layoutPlusPlusChildObserver = null;
+    layoutPlusPlusObservedElements = new WeakSet();
+    document.body?.classList.remove(...LAYOUT_PLUS_PLUS_BODY_CLASSES);
 }
 
 function switchLayoutPlusPlus() {
@@ -766,6 +888,12 @@ function switchLayoutPlusPlus() {
         .toggleClass('layout-plus-plus-mobile', enabled && mobileViewport)
         .toggleClass('layout-plus-plus-desktop', enabled && !mobileViewport);
     $('#layout_plus_plus').prop('checked', enabled);
+    if (enabled) {
+        ensureLayoutPlusPlusObservers();
+        syncLayoutPlusPlusBodyClasses();
+    } else {
+        disconnectLayoutPlusPlusObservers();
+    }
     applyLayoutPlusPlusPanelWidths();
     void applyLayoutPlusPlusStyles(enabled).catch(error => console.warn('Failed to apply Layout++ styles:', error));
 }
@@ -2489,26 +2617,289 @@ export function fuzzySearchWorldInfo(data, searchValue, fuzzySearchCaches = null
     return performFuzzySearch(fuzzySearchCategories.worldInfo, data, keys, searchValue, fuzzySearchCaches);
 }
 
+const PERSONA_FUSE_KEYS = [
+    { name: 'name', weight: 20 },
+    { name: 'description', weight: 3 },
+];
+
+const PERSONA_FUSE_OPTIONS = {
+    keys: PERSONA_FUSE_KEYS,
+    includeScore: true,
+    ignoreLocation: true,
+    useExtendedSearch: true,
+    threshold: 0.2,
+};
+
+const FUSE_EXTENDED_SYNTAX_RE = /\s|['=^$!|]/;
+
+/** @type {Map<string, { key: string, name: string, description: string, nameLower: string, descLower: string }>} */
+const personaSearchItemsByKey = new Map();
+/** @type {{ keys: string[], items: { key: string, name: string, description: string, nameLower: string, descLower: string }[], fuse: any } | null} */
+let personaSearchCache = null;
+
+function getPersonaSearchItems(data) {
+    const count = data.length;
+    if (personaSearchCache && personaSearchCache.keys.length === count) {
+        let valid = true;
+        for (let i = 0; i < count; i++) {
+            const key = data[i];
+            const item = personaSearchCache.items[i];
+            if (
+                key !== personaSearchCache.keys[i]
+                || item.name !== (power_user.personas[key] ?? '')
+                || item.description !== (power_user.persona_descriptions[key]?.description ?? '')
+            ) {
+                valid = false;
+                break;
+            }
+        }
+        if (valid) {
+            return personaSearchCache;
+        }
+    }
+
+    const items = new Array(count);
+    for (let i = 0; i < count; i++) {
+        const key = data[i];
+        const name = power_user.personas[key] ?? '';
+        const description = power_user.persona_descriptions[key]?.description ?? '';
+        let entry = personaSearchItemsByKey.get(key);
+        if (!entry || entry.name !== name || entry.description !== description) {
+            entry = {
+                key,
+                name,
+                description,
+                nameLower: name.toLowerCase(),
+                descLower: description.toLowerCase(),
+            };
+            personaSearchItemsByKey.set(key, entry);
+        }
+        items[i] = entry;
+    }
+
+    if (personaSearchItemsByKey.size > count) {
+        const liveKeys = new Set(data);
+        for (const key of personaSearchItemsByKey.keys()) {
+            if (!liveKeys.has(key)) {
+                personaSearchItemsByKey.delete(key);
+            }
+        }
+    }
+
+    personaSearchCache = {
+        keys: data.slice(),
+        items,
+        fuse: null,
+    };
+    return personaSearchCache;
+}
+
 /**
- * Fuzzy search persona entries by a search term
+ * Zero-allocation exact + Wu-Manber bit-parallel approximate string matcher (Levenshtein distance <= maxErrors),
+ * accelerated with Baeza-Yates-Perleberg exact-piece partitioning so long texts only run Bitap on
+ * O(m + 2e)-char windows around SIMD indexOf hits of the (maxErrors + 1) disjoint pattern pieces.
+ * Return encoding (zero object allocations):
+ *   >= 0 : exact match at character offset `res`
+ *   -1   : no match within `maxErrors`
+ *   <= -2: fuzzy match with minimum edit distance `(-res - 1)`
+ * @param {string} pattern Lowercased pattern (length <= 31)
+ * @param {number} maxErrors Maximum allowed edits (>= 1)
+ * @returns {(text: string) => number}
+ */
+function createBitapMatcher(pattern, maxErrors) {
+    const m = pattern.length;
+    const matchBit = 1 << (m - 1);
+    const asciiMask = new Int32Array(256).fill(-1);
+    /** @type {Map<number, number>|null} */
+    let extraMask = null;
+
+    for (let j = 0; j < m; j++) {
+        const c = pattern.charCodeAt(j);
+        const clearBit = ~(1 << j);
+        if (c < 256) {
+            asciiMask[c] &= clearBit;
+        } else {
+            if (!extraMask) extraMask = new Map();
+            extraMask.set(c, (extraMask.get(c) ?? -1) & clearBit);
+        }
+    }
+
+    let matchRange;
+    if (maxErrors === 1) {
+        matchRange = (text, start, end) => {
+            let r0 = -1;
+            let r1 = -2;
+            for (let i = start; i < end; i++) {
+                const c = text.charCodeAt(i);
+                const cm = c < 256 ? asciiMask[c] : (extraMask ? (extraMask.get(c) ?? -1) : -1);
+                const oldR0 = r0;
+                r0 = (oldR0 << 1) | cm;
+                r1 = ((r1 << 1) | cm) & (oldR0 << 1) & oldR0 & (r0 << 1);
+                if ((r1 & matchBit) === 0) return 1;
+            }
+            return -1;
+        };
+    } else {
+        const R = new Int32Array(maxErrors + 1);
+        matchRange = (text, start, end) => {
+            for (let d = 0; d <= maxErrors; d++) {
+                R[d] = -1 << d;
+            }
+            let best = maxErrors + 1;
+            for (let i = start; i < end; i++) {
+                const c = text.charCodeAt(i);
+                const cm = c < 256 ? asciiMask[c] : (extraMask ? (extraMask.get(c) ?? -1) : -1);
+                let oldRd = R[0];
+                R[0] = (oldRd << 1) | cm;
+                for (let d = 1; d <= maxErrors; d++) {
+                    const tmp = R[d];
+                    R[d] = ((tmp << 1) | cm) & (oldRd << 1) & oldRd & (R[d - 1] << 1);
+                    oldRd = tmp;
+                }
+                if ((R[maxErrors] & matchBit) === 0) {
+                    for (let d = 1; d <= maxErrors; d++) {
+                        if ((R[d] & matchBit) === 0) {
+                            if (d < best) {
+                                best = d;
+                                if (best === 1) return 1;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            return best <= maxErrors ? best : -1;
+        };
+    }
+
+    // Partition pattern into (maxErrors + 1) disjoint pieces; by pigeonhole, any match with <= maxErrors
+    // edits must contain at least one piece verbatim. Order longest-first to minimize false-positive windows.
+    const pieceCount = maxErrors + 1;
+    const pieces = [];
+    for (let p = 0; p < pieceCount; p++) {
+        const offset = Math.floor((p * m) / pieceCount);
+        const end = Math.floor(((p + 1) * m) / pieceCount);
+        pieces.push({ piece: pattern.slice(offset, end), offset });
+    }
+    pieces.sort((a, b) => b.piece.length - a.piece.length);
+
+    return (text) => {
+        const len = text.length;
+        if (len === 0) return -1;
+        if (len <= 64) {
+            const exactPos = text.indexOf(pattern);
+            if (exactPos !== -1) return exactPos;
+            const d = matchRange(text, 0, len);
+            return d === -1 ? -1 : -(d + 1);
+        }
+
+        const budget = len >> 1;
+        let scanned = 0;
+        let best = maxErrors + 1;
+
+        for (let p = 0; p < pieces.length; p++) {
+            const { piece, offset } = pieces[p];
+            let pos = text.indexOf(piece, 0);
+            while (pos !== -1) {
+                if (p === 0 && pos >= offset && text.startsWith(pattern, pos - offset)) {
+                    return pos - offset;
+                }
+                if (best > 1) {
+                    const winStart = pos - offset - maxErrors;
+                    const winEnd = pos - offset + m + maxErrors;
+                    const s = winStart > 0 ? winStart : 0;
+                    const e = winEnd < len ? winEnd : len;
+                    scanned += e - s;
+                    if (scanned > budget) {
+                        if (p === 0) {
+                            const exactPos = text.indexOf(pattern, pos > offset ? pos - offset : 0);
+                            if (exactPos !== -1) return exactPos;
+                        }
+                        const d = matchRange(text, 0, len);
+                        return d === -1 ? -1 : -(d + 1);
+                    }
+                    const d = matchRange(text, s, e);
+                    if (d !== -1 && d < best) {
+                        best = d;
+                        if (best === 1 && p > 0) return -2;
+                    }
+                }
+                pos = text.indexOf(piece, pos + 1);
+            }
+            if (best === 1) return -2;
+        }
+
+        return best <= maxErrors ? -(best + 1) : -1;
+    };
+}
+
+/**
+ * Fuzzy search persona entries by a search term.
+ * Uses per-persona cached lowercase text + native SIMD indexOf for |q|<=4 (where threshold 0.2 allows 0 edits)
+ * and exact-piece partitioned windowed Wu-Manber Bitap for 5<=|q|<=31.
  * @param {*[]} data - persona data array
  * @param {string} searchValue - The search term
  * @param {Object.<string, { resultMap: Map<string, any> }>} [fuzzySearchCaches=null] - Optional fuzzy search caches
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchPersonas(data, searchValue, fuzzySearchCaches = null) {
-    const mappedData = data.map(x => ({
-        key: x,
-        name: power_user.personas[x] ?? '',
-        description: power_user.persona_descriptions[x]?.description ?? '',
-    }));
+    if (!searchValue) {
+        return [];
+    }
 
-    const keys = [
-        { name: 'name', weight: 20 },
-        { name: 'description', weight: 3 },
-    ];
+    if (fuzzySearchCaches) {
+        const cache = fuzzySearchCaches[fuzzySearchCategories.personas];
+        if (cache?.resultMap.has(searchValue)) {
+            return cache.resultMap.get(searchValue);
+        }
+    }
 
-    return performFuzzySearch(fuzzySearchCategories.personas, mappedData, keys, searchValue, fuzzySearchCaches);
+    const cacheEntry = getPersonaSearchItems(data);
+    const items = cacheEntry.items;
+    const qLower = searchValue.toLowerCase();
+    const qLen = qLower.length;
+    let results;
+
+    if (FUSE_EXTENDED_SYNTAX_RE.test(searchValue) || qLen > 31) {
+        if (!cacheEntry.fuse) {
+            cacheEntry.fuse = new Fuse(items, PERSONA_FUSE_OPTIONS);
+        }
+        results = cacheEntry.fuse.search(searchValue);
+    } else {
+        // At Fuse threshold 0.2 with ignoreLocation: true, floor(0.2 * qLen) === 0 for qLen <= 4 -> exact substring only.
+        const matchText = qLen <= 4
+            ? (text) => text.indexOf(qLower)
+            : createBitapMatcher(qLower, Math.floor(0.2 * qLen));
+        results = [];
+
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            const nameRes = matchText(item.nameLower);
+            if (nameRes >= 0) {
+                const score = nameRes === 0 ? 0.0001 : 0.001 + (nameRes / (item.nameLower.length + 1)) * 0.01;
+                results.push({ item, refIndex: i, score });
+                continue;
+            }
+            if (nameRes <= -2) {
+                const dist = -nameRes - 1;
+                results.push({ item, refIndex: i, score: 0.02 + (dist / qLen) * 0.05 });
+                continue;
+            }
+            const descRes = matchText(item.descLower);
+            if (descRes >= 0) {
+                const score = 0.1 + (descRes / (item.descLower.length + 1)) * 0.05;
+                results.push({ item, refIndex: i, score });
+            } else if (descRes <= -2) {
+                const dist = -descRes - 1;
+                results.push({ item, refIndex: i, score: 0.2 + (dist / qLen) * 0.2 });
+            }
+        }
+    }
+
+    if (fuzzySearchCaches) {
+        fuzzySearchCaches[fuzzySearchCategories.personas].resultMap.set(searchValue, results);
+    }
+    return results;
 }
 
 /**

@@ -196,10 +196,14 @@ export class FilterHelper {
         }
 
         const fuzzySearchResults = fuzzySearchPersonas(data, term, this.fuzzySearchCaches);
-        this.cacheScores(FILTER_TYPES.PERSONA_SEARCH, new Map(fuzzySearchResults.map(i => [i.item.key, i.score])));
+        const scoreMap = new Map();
+        for (let i = 0; i < fuzzySearchResults.length; i++) {
+            const r = fuzzySearchResults[i];
+            scoreMap.set(r.item.key, r.score);
+        }
+        this.cacheScores(FILTER_TYPES.PERSONA_SEARCH, scoreMap);
 
-        const filteredData = data.filter(name => fuzzySearchResults.find(x => x.item.key === name));
-        return filteredData;
+        return data.filter(name => scoreMap.has(name));
     }
 
     /**

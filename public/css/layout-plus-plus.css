@@ -25,24 +25,19 @@ body.layout-plus-plus .userSettingsInnerExpandable { border: 1px solid; border-c
 body.layout-plus-plus .stcdx--root { border-radius: unset; filter: none; transition: none; }
 body.layout-plus-plus .stcdx--codex > .stcdx--header > .stcdx--action { opacity: 1; transition: none; }
 body.layout-plus-plus .stcdx--codex > .stcdx--header > .stcdx--action.stcdx--menu > .stcdx--books { background-color: var(--SmartThemeBlurTintColor); }
-body.layout-plus-plus:has(#stcdx--codex.stcdx--active) #WorldInfo { max-width: var(--drawer-content-panel-width); }
-body.layout-plus-plus.charListGrid:has(#right-nav-panel.openDrawer:not(.left-tab-closing)[data-menu-type="characters"]) { --char-panel-width: var(--layout-plus-plus-character-grid-width); }
-body.layout-plus-plus:has(#right-nav-panel.openDrawer:not(.left-tab-closing)) { --char-panel-width: var(--layout-plus-plus-character-detail-width); }
-body.layout-plus-plus:has(.stcdx--root.stcdx--codex.stcdx--active) { --stcdxcodex: 400px !important; }
-body.layout-plus-plus:has(#right-nav-panel.closedDrawer), body.layout-plus-plus:has(#right-nav-panel.left-tab-closing) { --char-panel-width: 0px !important; }
-body.layout-plus-plus:has(#left-nav-panel.openDrawer:not(.left-tab-closing)) { --settings-panel-width: var(--layout-plus-plus-settings-panel-width) !important; }
-body.layout-plus-plus:has(#left-nav-panel.closedDrawer), body.layout-plus-plus:has(#left-nav-panel.left-tab-closing) { --settings-panel-width: 0px !important; }
-body.layout-plus-plus:has(#expression-image:not([src=""])) { --expression-image-width: 25vw; }
-body.layout-plus-plus:has(#expression-image:not([src=""])).waifuMode { --expression-image-width: 0px; }
-body.layout-plus-plus:has(.zoomed_avatar.draggable) { --expression-image-width: 25vw; }
-body.layout-plus-plus:has(.zoomed_avatar.draggable).waifuMode { --expression-image-width: 0vw; }
-body.layout-plus-plus:not(:has(.zoomed_avatar.draggable)) { --expression-image-width: 0px; }
-body.layout-plus-plus:has(#floatingPrompt:is([style*="display: flex; opacity: 1;"])) { --authors-note-panel-width: 400px; }
-body.layout-plus-plus:has(#floatingPrompt.maximized) { --authors-note-panel-width: 0px; }
-body.layout-plus-plus:has(#cfgConfig:is([style*="display: flex; opacity: 1;"])) { --cfgConfig-panel-width: 360px; }
-body.layout-plus-plus:has(#cfgConfig.maximized) { --cfgConfig-panel-width: 0px; }
-body.layout-plus-plus:has(#logprobsViewer:is([style*="display: flex; opacity: 1;"])) { --expression-image-width: 360px; }
-body.layout-plus-plus:has(#logprobsViewer.maximized) { --expression-image-width: 0px; }
+body.layout-plus-plus.lpp-codex-active #WorldInfo { max-width: var(--drawer-content-panel-width); }
+body.layout-plus-plus.charListGrid.lpp-char-panel-grid { --char-panel-width: var(--layout-plus-plus-character-grid-width); }
+body.layout-plus-plus.lpp-char-panel-open { --char-panel-width: var(--layout-plus-plus-character-detail-width); }
+body.layout-plus-plus.lpp-codex-root-active { --stcdxcodex: 400px !important; }
+body.layout-plus-plus.lpp-char-panel-closed { --char-panel-width: 0px !important; }
+body.layout-plus-plus.lpp-settings-panel-open { --settings-panel-width: var(--layout-plus-plus-settings-panel-width) !important; }
+body.layout-plus-plus.lpp-settings-panel-closed { --settings-panel-width: 0px !important; }
+body.layout-plus-plus.lpp-expression-active { --expression-image-width: 25vw; }
+body.layout-plus-plus.lpp-zoomed-avatar { --expression-image-width: 25vw; }
+body.layout-plus-plus.lpp-expression-active.waifuMode, body.layout-plus-plus.lpp-zoomed-avatar.waifuMode { --expression-image-width: 0px; }
+body.layout-plus-plus.lpp-authors-note-open { --authors-note-panel-width: 400px; }
+body.layout-plus-plus.lpp-cfg-open { --cfgConfig-panel-width: 360px; }
+body.layout-plus-plus.lpp-logprobs-open, body.layout-plus-plus.waifuMode.lpp-logprobs-open { --expression-image-width: 360px; }
 body.layout-plus-plus #top-bar { border-bottom: unset; background-color: var(--SmartThemeBlurTintColor); margin: unset; width: unset; height: unset; position: unset; }
 body.layout-plus-plus #sheld { left: calc(var(--nav-bar-width) + var(--char-panel-width) + var(--cfgConfig-panel-width)) !important; justify-content: left; margin: unset; height: 100vh; height: 100dvh; max-height: unset; top: 0; width: calc(100vw - var(--nav-bar-width) - var(--cfgConfig-panel-width) - var(--expression-image-width) - var(--authors-note-panel-width) - var(--char-panel-width) - var(--settings-panel-width) - var(--stcdxcodex)); width: calc(100dvw - var(--nav-bar-width) - var(--cfgConfig-panel-width) - var(--expression-image-width) - var(--authors-note-panel-width) - var(--char-panel-width) - var(--settings-panel-width) - var(--stcdxcodex)); background: rgba(var(--primaryBgCol), var(--primaryBgAlpha)); backdrop-filter: blur(var(--SmartThemeBlurStrength)); -webkit-backdrop-filter: blur(var(--SmartThemeBlurStrength)); }
 body.layout-plus-plus #chat, body.layout-plus-plus #form_sheld { width: 100%; margin: 0 auto; }

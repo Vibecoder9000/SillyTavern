@@ -1153,29 +1153,26 @@ export async function initSecrets() {
         }
         await openKeyManagerDialog(key);
     });
-    $(document).on('input', Object.values(INPUT_MAP).join(','), function () {
-        const id = $(this).attr('id');
-        const value = $(this).val();
+    function onSecretInput(event) {
+        const { key } = event.data;
+        const id = this.id;
+        const value = String($(this).val());
 
-        // Find the key based on the entered value
-        for (const [key, inputSelector] of Object.entries(INPUT_MAP)) {
-            if (!value || !this.matches(inputSelector)) {
-                continue;
-            }
+        if (value) {
             const secrets = secret_state[key];
-            if (!Array.isArray(secrets)) {
-                continue;
-            }
-            const secretMatch = secrets.find(secret => secret.id === value);
+            const secretMatch = Array.isArray(secrets) ? secrets.find(secret => secret.id === value) : null;
             if (secretMatch) {
                 $(this).val('');
                 return rotateSecret(key, secretMatch.id);
             }
         }
 
-        const warningElement = $(`[data-for="${id}"]`);
-        warningElement.toggle(value.length > 0);
-    });
+        $(`[data-for="${id}"]`).toggle(value.length > 0);
+    }
+
+    for (const [key, inputSelector] of Object.entries(INPUT_MAP)) {
+        $(inputSelector).on('input', { key }, onSecretInput);
+    }
     $('.openrouter_authorize').on('click', authorizeOpenRouter);
     $(document).on('click', '.openrouter_view_credits', async function (event) {
         event.preventDefault();

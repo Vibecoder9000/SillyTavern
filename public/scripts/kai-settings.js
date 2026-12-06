@@ -1,4 +1,5 @@
 import {
+    bindSliders,
     getRequestHeaders,
     saveSettingsDebounced,
     getStoppingStrings,
@@ -447,15 +448,7 @@ export async function getStatusKobold() {
 }
 
 export function initKoboldSettings() {
-    sliders.forEach(slider => {
-        $(document).on('input', slider.sliderId, function () {
-            const value = $(this).val();
-            const formattedValue = slider.format(value);
-            slider.setValue(value);
-            $(slider.counterId).val(formattedValue);
-            saveSettingsDebounced();
-        });
-    });
+    bindSliders(sliders);
 
     $('#api_button').on('click', function (e) {
         if ($('#api_url_text').val() != '') {
