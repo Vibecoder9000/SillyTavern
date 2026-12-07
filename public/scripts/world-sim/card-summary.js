@@ -22,6 +22,36 @@ export class SummaryPausedError extends Error {
     }
 }
 
+function createAbortError() {
+    return Object.assign(new Error('Context generation cancelled.'), { name: 'AbortError' });
+}
+
+function throwIfAborted(signal) {
+    if (signal?.aborted) throw createAbortError();
+}
+
+function raceWithAbort(promise, signal) {
+    if (!signal) return promise;
+    if (signal.aborted) {
+        promise.catch(() => {});
+        return Promise.reject(createAbortError());
+    }
+    return new Promise((resolve, reject) => {
+        const onAbort = () => reject(createAbortError());
+        signal.addEventListener('abort', onAbort, { once: true });
+        promise.then(
+            value => {
+                signal.removeEventListener('abort', onAbort);
+                resolve(value);
+            },
+            error => {
+                signal.removeEventListener('abort', onAbort);
+                reject(error);
+            },
+        );
+    });
+}
+
 /**
  * Builds a stable, readable source containing the authored text in a character card.
  * Runtime chat metadata, the user persona, media, timestamps, and internal ids are omitted.
@@ -123,9 +153,10 @@ export function getCardContextStatus(characterId) {
 /**
  * Produces or retrieves the <=4096-token context used by World Sim prompts.
  * @param {string} characterId
- * @param {{ force?: boolean, ignorePaused?: boolean, onProgress?: (message:string) => void, onStream?: (update:{reasoning:string, content:string, isThinking:boolean}) => void }} [options]
+ * @param {{ force?: boolean, ignorePaused?: boolean, onProgress?: (message:string) => void, onStream?: (update:{reasoning:string, content:string, isThinking:boolean}) => void, signal?: AbortSignal|null }} [options]
  */
-export async function ensureCharacterCardContext(characterId, { force = false, ignorePaused = false, onProgress = null, onStream = null } = {}) {
+export async function ensureCharacterCardContext(characterId, { force = false, ignorePaused = false, onProgress = null, onStream = null, signal = null } = {}) {
+    throwIfAborted(signal);
     let { rosterCharacter, character } = findCharacter(characterId);
     if (!rosterCharacter || !character) throw new Error(`Character card not found for ${characterId}.`);
 
@@ -134,7 +165,8 @@ export async function ensureCharacterCardContext(characterId, { force = false, i
     // character endpoint before reading any card fields.
     if (character.shallow) {
         onProgress?.(`Loading ${rosterCharacter.name}'s full card…`);
-        await getOneCharacter(character.avatar);
+        await raceWithAbort(getOneCharacter(character.avatar), signal);
+        throwIfAborted(signal);
         ({ rosterCharacter, character } = findCharacter(characterId));
         if (!rosterCharacter || !character || character.shallow) {
             throw new Error(`Failed to load the full character card for ${rosterCharacter?.name || characterId}.`);
@@ -153,7 +185,8 @@ export async function ensureCharacterCardContext(characterId, { force = false, i
     if (!force && existing?.kind === 'edited' && existing.text) {
         const cleanedEdited = normalizePlainContextText(existing.text, rosterCharacter.name || character.name);
         if (!cleanedEdited) throw new Error(`${rosterCharacter.name}'s edited context contains no usable character information.`);
-        const editedTokens = await getTokenCountAsync(cleanedEdited, 0);
+        const editedTokens = await raceWithAbort(getTokenCountAsync(cleanedEdited, 0), signal);
+        throwIfAborted(signal);
         if (editedTokens > CARD_CONTEXT_TOKEN_LIMIT) {
             throw new Error(`${rosterCharacter.name}'s edited context is ${editedTokens} tokens with the current tokenizer; edit or regenerate it before continuing.`);
         }
@@ -168,7 +201,8 @@ export async function ensureCharacterCardContext(characterId, { force = false, i
     if (!force && unchanged) return existing;
 
     onProgress?.(`Counting ${rosterCharacter.name}'s card…`);
-    const sourceTokens = await getTokenCountAsync(source, 0);
+    const sourceTokens = await raceWithAbort(getTokenCountAsync(source, 0), signal);
+    throwIfAborted(signal);
     let text = source;
     let kind = 'raw';
 
@@ -177,13 +211,16 @@ export async function ensureCharacterCardContext(characterId, { force = false, i
             throw new SummaryPausedError(rosterCharacter.name || characterId);
         }
         onProgress?.(`Building ${rosterCharacter.name}'s context…`);
-        text = await summarizeLargeSource(source, rosterCharacter.name || character.name || characterId, onProgress, onStream);
+        text = await summarizeLargeSource(source, rosterCharacter.name || character.name || characterId, onProgress, onStream, 0, signal);
         kind = 'summary';
     }
 
+    throwIfAborted(signal);
     onProgress?.(`Finalizing ${rosterCharacter.name}'s context…`);
-    text = await capToTokenLimit(normalizePlainContextText(text, rosterCharacter.name || character.name), CARD_CONTEXT_TOKEN_LIMIT);
-    const contextTokens = await getTokenCountAsync(text, 0);
+    text = await raceWithAbort(capToTokenLimit(normalizePlainContextText(text, rosterCharacter.name || character.name), CARD_CONTEXT_TOKEN_LIMIT), signal);
+    throwIfAborted(signal);
+    const contextTokens = await raceWithAbort(getTokenCountAsync(text, 0), signal);
+    throwIfAborted(signal);
     if (!text.trim()) throw new Error(`No character context was generated for ${rosterCharacter.name || characterId}.`);
 
     rosterCharacter.cardContext = {
@@ -228,27 +265,32 @@ export async function saveEditedCardContext(characterId, text) {
     return rosterCharacter.cardContext;
 }
 
-async function summarizeLargeSource(source, characterName, onProgress, onStream, depth = 0) {
+async function summarizeLargeSource(source, characterName, onProgress, onStream, depth = 0, signal = null) {
+    throwIfAborted(signal);
     const maxInputTokens = Math.max(1200, getMaxPromptTokens(CARD_CONTEXT_TOKEN_LIMIT + 128) - 700);
-    const sourceTokens = await getTokenCountAsync(source, 0);
+    const sourceTokens = await raceWithAbort(getTokenCountAsync(source, 0), signal);
+    throwIfAborted(signal);
     if (sourceTokens <= maxInputTokens) {
-        return generateSummary(source, characterName, SUMMARY_PROMPT_TOKEN_LIMIT, onStream, CARD_CONTEXT_TOKEN_LIMIT);
+        return generateSummary(source, characterName, SUMMARY_PROMPT_TOKEN_LIMIT, onStream, CARD_CONTEXT_TOKEN_LIMIT, signal);
     }
     if (depth >= 5) throw new Error(`${characterName}'s card is too large to condense with the current context size.`);
 
-    const chunks = await splitToTokenChunks(source, maxInputTokens);
+    const chunks = await raceWithAbort(splitToTokenChunks(source, maxInputTokens), signal);
+    throwIfAborted(signal);
     const partialTarget = Math.max(512, Math.min(1400, Math.floor(maxInputTokens / Math.max(2, chunks.length))));
     const partials = [];
     for (let i = 0; i < chunks.length; i++) {
+        throwIfAborted(signal);
         onProgress?.(`Condensing ${characterName} · part ${i + 1} of ${chunks.length}…`);
-        partials.push(await generateSummary(chunks[i], characterName, partialTarget, onStream));
+        partials.push(await generateSummary(chunks[i], characterName, partialTarget, onStream, partialTarget, signal));
     }
 
     const combined = partials.join('\n\n');
-    return summarizeLargeSource(combined, characterName, onProgress, onStream, depth + 1);
+    return summarizeLargeSource(combined, characterName, onProgress, onStream, depth + 1, signal);
 }
 
-async function generateSummary(source, characterName, targetTokens, onStream = null, outputTokenLimit = targetTokens) {
+async function generateSummary(source, characterName, targetTokens, onStream = null, outputTokenLimit = targetTokens, signal = null) {
+    throwIfAborted(signal);
     const systemPrompt = [
         `Produce faithful character context for ${characterName} using only the supplied source.`,
         `${targetTokens} tokens is a hard maximum, not a length target. Do not exclude, summarize away, or generalize concrete source information merely to make the result shorter.`,
@@ -260,41 +302,54 @@ async function generateSummary(source, characterName, targetTokens, onStream = n
         'Use plain prose paragraphs only. Do not use Markdown, headings, bullets, field labels, or introductory text.',
         'Do not invent, sanitize, moralize, or replace concrete details with generalizations.',
     ].join('\n');
-    let message = await requestContextGeneration(source, systemPrompt, targetTokens, onStream);
+    let message = await requestContextGeneration(source, systemPrompt, targetTokens, onStream, signal);
+    throwIfAborted(signal);
     message = normalizePlainContextText(message, characterName);
     if (!message) throw new Error(`No character context was generated for ${characterName}.`);
-    return capToTokenLimit(message, outputTokenLimit);
+    return raceWithAbort(capToTokenLimit(message, outputTokenLimit), signal);
 }
 
-async function requestContextGeneration(source, systemPrompt, targetTokens, onStream) {
-    const data = await generateRawData({
+async function requestContextGeneration(source, systemPrompt, targetTokens, onStream, signal = null) {
+    throwIfAborted(signal);
+    const data = await raceWithAbort(generateRawData({
         prompt: source,
         systemPrompt,
         quietToLoud: true,
         stream: true,
         substituteMacros: false,
-    });
+    }), signal);
+    throwIfAborted(signal);
     let response;
     if (typeof data === 'function') {
         response = '';
         let streamedReasoning = '';
-        for await (const chunk of data()) {
-            response = chunk.text || response;
-            streamedReasoning = chunk.state?.reasoning || streamedReasoning;
-            const parsed = parseReasoningStream(response);
-            const reasoning = streamedReasoning || parsed?.reasoning || '';
-            const content = parsed?.content ?? response;
-            onStream?.({
-                reasoning,
-                content,
-                isThinking: parsed
-                    ? Boolean(parsed.isThinking)
-                    : Boolean(streamedReasoning && !content),
-            });
+        const iterator = data()[Symbol.asyncIterator]();
+        try {
+            while (true) {
+                const { value: chunk, done } = await raceWithAbort(iterator.next(), signal);
+                if (done) break;
+                response = chunk.text || response;
+                streamedReasoning = chunk.state?.reasoning || streamedReasoning;
+                const parsed = parseReasoningStream(response);
+                const reasoning = streamedReasoning || parsed?.reasoning || '';
+                const content = parsed?.content ?? response;
+                onStream?.({
+                    reasoning,
+                    content,
+                    isThinking: parsed
+                        ? Boolean(parsed.isThinking)
+                        : Boolean(streamedReasoning && !content),
+                });
+            }
+        } finally {
+            if (signal?.aborted) {
+                Promise.resolve(iterator.return?.()).catch(() => {});
+            }
         }
     } else {
         response = extractMessageFromData(data, main_api);
     }
+    throwIfAborted(signal);
     const completedReasoning = parseReasoningFromString(response);
     if (completedReasoning?.reasoning) response = completedReasoning.content;
     const message = cleanUpMessage({

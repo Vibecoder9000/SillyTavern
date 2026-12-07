@@ -1,10 +1,11 @@
 import { getRoster, getState, getLocations, setCharacterStrings, saveCurrentWorldSnapshot, saveLocationBounds, locationFromCoords } from './state.js';
 import { getThumbnailUrl } from '../../script.js';
-import { promptWorldSimText } from './popups.js';
+import { confirmWorldSimAction, promptWorldSimText } from './popups.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 const PIN_PX = 18;          // pin radius in screen pixels (kept constant across zoom)
 const LABEL_PX = 11;        // label font size in screen pixels
+const DRAG_THRESHOLD_PX = 4; // minimum pointer movement before mutating coordinates
 const MIN_SPAN = 20;        // most zoomed-in world width
 const MAX_SPAN = 5000;      // most zoomed-out world width
 const GRID_MIN_PX = 56;     // target minimum spacing between grid lines
@@ -28,9 +29,12 @@ let gridLayer = null;
 let locationsLayer = null;
 let pinsLayer = null;
 let labelsLayer = null;
+let locationLabelsLayer = null;
+let pinLabelsLayer = null;
 let defsLayer = null;
 let listEl = null;
 let perfEl = null;
+let onLocationsChangeCallback = null;
 let inited = false;
 /** viewBox in SVG space (y-down). World y = -svgY. */
 let view = { x: -100, y: -100, w: 200, h: 200 };
@@ -97,8 +101,10 @@ function el(name, attrs = {}) {
 /**
  * Initializes the map once into its container element.
  * @param {HTMLElement} container
+ * @param {{ onLocationsChange?: () => void }} [options]
  */
-export function initWorldSimMap(container) {
+export function initWorldSimMap(container, { onLocationsChange = null } = {}) {
+    if (onLocationsChange) onLocationsChangeCallback = onLocationsChange;
     if (inited || !container) return;
     containerEl = container;
     svg = el('svg', { class: 'world-sim-map-svg' });
@@ -111,6 +117,9 @@ export function initWorldSimMap(container) {
     locationsLayer = el('g');
     pinsLayer = el('g');
     labelsLayer = el('g');
+    locationLabelsLayer = el('g');
+    pinLabelsLayer = el('g');
+    labelsLayer.append(locationLabelsLayer, pinLabelsLayer);
     svg.append(defsLayer, gridLayer, locationsLayer, pinsLayer, labelsLayer);
     container.prepend(svg);
     // The FPS HUD is a developer aid: only shown when localStorage.worldSimDebug is set.
@@ -273,7 +282,6 @@ function renderMapLayers(profile, renderState) {
     profile.view = { x: round(view.x), y: round(view.y), w: round(view.w), h: round(view.h) };
     profile.displayFlags = getDisplayFlags(panCompositedMode, scale);
     const labelLayout = createLabelLayout(profile.viewport);
-    const labelsFragment = document.createDocumentFragment();
     if (renderState.grid) {
         const gridStart = performance.now();
         const gridCounts = drawGrid(scale, profile.displayFlags);
@@ -290,7 +298,7 @@ function renderMapLayers(profile, renderState) {
         profile.counts.locations = locationCounts.locations;
         profile.counts.totalLocations = locationCounts.totalLocations;
         profile.counts.locationHandles = locationCounts.handles;
-        if (locationCounts.labelsFragment) labelsFragment.appendChild(locationCounts.labelsFragment);
+        locationLabelsLayer?.replaceChildren(locationCounts.labelsFragment || document.createDocumentFragment());
     }
     if (renderState.pins) {
         const pinsStart = performance.now();
@@ -299,10 +307,7 @@ function renderMapLayers(profile, renderState) {
         profile.counts.totalPins = pinCounts.totalPins;
         profile.pinsMs = performance.now() - pinsStart;
         profile.rendered.pins = true;
-        if (pinCounts.labelsFragment) labelsFragment.appendChild(pinCounts.labelsFragment);
-    }
-    if (renderState.locations || renderState.pins) {
-        labelsLayer.replaceChildren(labelsFragment);
+        pinLabelsLayer?.replaceChildren(pinCounts.labelsFragment || document.createDocumentFragment());
     }
 }
 
@@ -546,10 +551,11 @@ function drawLocations(scale, displayFlags = DEFAULT_DISPLAY_FLAGS, labelLayout 
             // resize handle (upper-right corner in world = top-right in svg)
             boxesFragment.appendChild(el('rect', { x: loc.right - hr, y: sy - hr, width: hr * 2, height: hr * 2, class: 'ws-handle resize', 'data-handle': id }));
             handles++;
-            // delete handle (top-left)
+            // delete handle (top-left, offset left on narrow boxes so it never overlaps resize)
+            const delX = Math.min(sx, loc.right - hr * 2.6);
             const del = el('g', { class: 'ws-handle delete', 'data-del': id });
-            del.appendChild(el('circle', { cx: sx, cy: sy, r: hr * 1.1 }));
-            const x1 = el('text', { x: sx, y: sy + hr * 0.55, class: 'ws-handle-x' });
+            del.appendChild(el('circle', { cx: delX, cy: sy, r: hr * 1.1 }));
+            const x1 = el('text', { x: delX, y: sy + hr * 0.55, class: 'ws-handle-x' });
             x1.style.fontSize = `${LABEL_PX * scale}px`;
             x1.textContent = '×';
             del.appendChild(x1);
@@ -638,24 +644,26 @@ function drawPins(scale, displayFlags = DEFAULT_DISPLAY_FLAGS, labelLayout = nul
 // ---- Interaction ----
 
 function onPointerDown(e) {
+    if (e.button !== 0) return;
+
     // elementsFromPoint gives all hit elements top-to-bottom in render order,
     // letting us apply explicit priority regardless of SVG z-layer.
     const hits = document.elementsFromPoint(e.clientX, e.clientY)
         .filter(n => svg.contains(n));
 
-    // Delete handle — highest priority
-    for (const node of hits) {
-        const del = node.closest('[data-del]');
-        if (del) { deleteLocation(del.getAttribute('data-del')); return; }
-    }
-
-    // Resize handle — always beats pin/loc drag
+    // Resize handle beats delete if they ever touch, and beats pin/loc drag
     for (const node of hits) {
         const handle = node.closest('[data-handle]');
         if (handle) {
             startDrag(e, { type: 'resize', id: handle.getAttribute('data-handle') });
             return;
         }
+    }
+
+    // Delete handle
+    for (const node of hits) {
+        const del = node.closest('[data-del]');
+        if (del) { void deleteLocation(del.getAttribute('data-del')); return; }
     }
 
     // Collect candidate pins and locs
@@ -712,6 +720,8 @@ function startDrag(e, info) {
     const s = clientToSvg(e.clientX, e.clientY);
     drag = {
         ...info,
+        pointerId: e.pointerId,
+        moved: false,
         startWorld: w,
         startSvg: s,
         startClientX: e.clientX,
@@ -725,13 +735,19 @@ function startDrag(e, info) {
     }
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
     e.preventDefault();
 }
 
 function onPointerMove(e) {
     if (!drag) return;
+    if (drag.pointerId != null && e.pointerId !== drag.pointerId) return;
     drag.latestClientX = e.clientX;
     drag.latestClientY = e.clientY;
+    if (!drag.moved) {
+        if (Math.hypot(e.clientX - drag.startClientX, e.clientY - drag.startClientY) < DRAG_THRESHOLD_PX) return;
+        drag.moved = true;
+    }
     scheduleDragFrame();
 }
 
@@ -774,54 +790,76 @@ function applyDragFrame() {
     }
 }
 
-function onPointerUp() {
+function onPointerCancel(e) {
+    finishDrag(e, true);
+}
+
+function onPointerUp(e) {
+    finishDrag(e, false);
+}
+
+function finishDrag(e, cancelled) {
+    if (!drag) return;
+    if (drag.pointerId != null && e?.pointerId != null && e.pointerId !== drag.pointerId) return;
     if (dragRaf) {
         cancelAnimationFrame(dragRaf);
         dragRaf = 0;
-        applyDragFrame();
+        if (drag.moved && !cancelled) applyDragFrame();
     }
     window.removeEventListener('pointermove', onPointerMove);
     window.removeEventListener('pointerup', onPointerUp);
-    const finishedDragType = drag?.type;
+    window.removeEventListener('pointercancel', onPointerCancel);
+    const activeDrag = drag;
+    drag = null;
+
+    const finishedDragType = activeDrag.type;
+    if (!activeDrag.moved) {
+        if (finishedDragType === 'pin') {
+            refreshMap({ grid: false, locations: false, pins: true, viewBox: false });
+        } else if (finishedDragType === 'loc') {
+            refreshMap({ grid: false, locations: true, pins: false, list: true, viewBox: false });
+        }
+        return;
+    }
+
     if (finishedDragType === 'pan') {
-        const nextView = getDragPanView(
-            (drag?.latestClientX ?? drag?.startClientX ?? 0) - (drag?.startClientX ?? 0),
-            (drag?.latestClientY ?? drag?.startClientY ?? 0) - (drag?.startClientY ?? 0),
-        );
-        if (nextView) view = nextView;
+        if (!cancelled) {
+            const nextView = getDragPanView(
+                (activeDrag.latestClientX ?? activeDrag.startClientX ?? 0) - (activeDrag.startClientX ?? 0),
+                (activeDrag.latestClientY ?? activeDrag.startClientY ?? 0) - (activeDrag.startClientY ?? 0),
+            );
+            if (nextView) view = nextView;
+        }
         setPanVisualOffset(0, 0);
         refreshMap({ viewBox: true, grid: true, locations: true, pins: true, list: false });
     } else if (finishedDragType === 'pin') {
-        const strings = getState().characters[drag.id];
-        if (strings) {
-            setCharacterStrings(drag.id, { x: snap(strings.x), y: snap(strings.y) });
+        const strings = getState().characters[activeDrag.id];
+        if (strings && Number.isFinite(strings.x) && Number.isFinite(strings.y)) {
+            setCharacterStrings(activeDrag.id, { x: snap(strings.x), y: snap(strings.y) });
             refreshMap({ grid: false, locations: false, pins: true, viewBox: false });
+            queueSave('Moved character on map');
         }
     } else if (finishedDragType === 'loc') {
-        const loc = getLocations().locations[drag.id];
-        if (loc) {
+        const loc = getLocations().locations[activeDrag.id];
+        if (loc && isFiniteRect(loc)) {
             const width = loc.right - loc.left;
             const height = loc.top - loc.bottom;
             loc.left = snap(loc.left);
             loc.right = loc.left + width;
             loc.bottom = snap(loc.bottom);
             loc.top = loc.bottom + height;
-            refreshMap({ grid: false, locations: true, pins: false, viewBox: false });
+            refreshMap({ grid: false, locations: true, pins: false, list: true, viewBox: false });
+            queueLocationBoundsSave(activeDrag.id, getLocationBounds(loc));
         }
     } else if (finishedDragType === 'resize') {
-        const loc = getLocations().locations[drag.id];
-        if (loc) {
+        const loc = getLocations().locations[activeDrag.id];
+        if (loc && isFiniteRect(loc)) {
             loc.right = Math.max(loc.left + 10, snap(loc.right));
             loc.top = Math.max(loc.bottom + 10, snap(loc.top));
             refreshMap({ grid: false, locations: true, pins: false, viewBox: false });
+            queueLocationBoundsSave(activeDrag.id, getLocationBounds(loc));
         }
     }
-    if (drag?.type === 'pin') queueSave('Moved character on map');
-    if ((drag?.type === 'loc' || drag?.type === 'resize')) {
-        const loc = getLocations().locations[drag.id];
-        if (isFiniteRect(loc)) queueLocationBoundsSave(drag.id, getLocationBounds(loc));
-    }
-    drag = null;
 }
 
 function onWheel(e) {
@@ -996,18 +1034,31 @@ async function addLocation() {
         adjacent: [],
     };
     setSelectedLocationIds([id], id);
+    onLocationsChangeCallback?.();
     queueSave('Added location');
     refreshMap({ locations: true, list: true, pins: false, grid: false });
 }
 
-function deleteLocation(id) {
+async function deleteLocation(id) {
     const locs = getLocations();
+    const loc = locs.locations[id];
+    if (!loc) return;
+    const confirmed = await confirmWorldSimAction({
+        title: `Delete “${loc.name || id}”?`,
+        message: 'This removes the location region from the map.',
+        detail: 'This cannot be undone.',
+        confirmLabel: 'Delete location',
+        icon: 'fa-trash-can',
+        danger: true,
+    });
+    if (!confirmed || !locs.locations[id]) return;
     delete locs.locations[id];
     if (selectedLoc === id) {
         selectedLoc = null;
         selectedLocIds = new Set();
     }
     justInitializedLocIds.delete(id);
+    onLocationsChangeCallback?.();
     queueSave('Deleted location');
     refreshMap({ locations: true, list: true, pins: false, grid: false });
 }

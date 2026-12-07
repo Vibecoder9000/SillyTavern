@@ -595,15 +595,36 @@ body.rounded-avatars .world-sim-diff-charhead img {
 
 .world-sim-summary-popup-actions {
     display: flex;
-    gap: 16px;
-    align-items: flex-end;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
     justify-content: space-between;
+}
+
+.world-sim-summary-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-left: auto;
+}
+
+.world-sim-summary-buttons .menu_button {
+    margin: 0;
+}
+
+.world-sim-summary-buttons .menu_button[hidden] {
+    display: none;
 }
 
 .world-sim-summary-save-state {
     min-width: 0;
     font-weight: 600;
     overflow-wrap: anywhere;
+}
+
+.world-sim-summary-save-state[data-state="saved"] {
+    opacity: 0.75;
 }
 
 .world-sim-summary-save-state[data-state="error"] {
@@ -613,7 +634,13 @@ body.rounded-avatars .world-sim-diff-charhead img {
 
 .world-sim-summary-regenerate.menu_button {
     flex: 0 0 auto;
-    min-width: 140px;
+    min-width: 124px;
+    margin: 0;
+}
+
+.world-sim-summary-close.menu_button {
+    flex: 0 0 auto;
+    min-width: 84px;
     margin: 0;
 }
 
@@ -1686,19 +1713,29 @@ body.rounded-avatars .world-sim-diff-charhead img {
     /* Mobile section tab bar */
     .world-sim-mtabs {
         display: flex;
+        flex: 0 0 auto;
         position: sticky;
         top: 0;
         z-index: 3;
         gap: 2px;
         padding: 6px 8px 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
         background-color: var(--SmartThemeBlurTintColor);
         border-bottom: 1px solid var(--SmartThemeBorderColor);
     }
 
+    .world-sim-mtabs::-webkit-scrollbar {
+        display: none;
+    }
+
     .world-sim-mtab {
-        flex: 1;
-        padding: 9px 4px;
+        flex: 1 0 auto;
+        padding: 9px 8px;
         font-size: calc(var(--mainFontSize) * 0.9);
+        white-space: nowrap;
         cursor: pointer;
         background: none;
         border: 0;
@@ -1754,38 +1791,22 @@ body.rounded-avatars .world-sim-diff-charhead img {
         border-left: 0;
     }
 
-    /* Map & History are now top-level tabs, so hide the center sub-tab bar. */
+    /* Map, History, Conversations & Settings are top-level mobile tabs, so hide the center sub-tab bar. */
     .world-sim-tabs {
         display: none;
     }
 
-    .world-sim-app[data-mtab="map"] #world-sim-history-tab,
-    .world-sim-app[data-mtab="history"] #world-sim-map-tab,
-    .world-sim-app[data-mtab="conversations"] #world-sim-map-tab,
-    .world-sim-app[data-mtab="conversations"] #world-sim-history-tab {
+    .world-sim-tabpane,
+    .world-sim-tabpane.active {
         display: none;
-    }
-
-    .world-sim-app[data-mtab="conversations"] #world-sim-conversations-tab {
-        display: block;
-    }
-
-    /* Locations list sits under the map on narrow screens. */
-    .world-sim-map-layout {
-        flex-direction: column;
-    }
-
-    .world-sim-map-layout .world-sim-map {
-        flex: 1 1 60%;
-    }
-
-    .world-sim-locations-panel {
-        flex: 0 0 auto;
-        width: auto;
+        height: 100%;
+        min-height: 0;
     }
 
     .world-sim-app[data-mtab="map"] #world-sim-map-tab,
-    .world-sim-app[data-mtab="history"] #world-sim-history-tab {
+    .world-sim-app[data-mtab="history"] #world-sim-history-tab,
+    .world-sim-app[data-mtab="conversations"] #world-sim-conversations-tab,
+    .world-sim-app[data-mtab="settings"] #world-sim-settings-tab {
         display: block;
     }
 
@@ -1797,11 +1818,6 @@ body.rounded-avatars .world-sim-diff-charhead img {
 
     .world-sim-tab-body {
         flex: 1 1 auto;
-        min-height: 0;
-    }
-
-    .world-sim-tabpane {
-        height: 100%;
         min-height: 0;
     }
 
@@ -2332,6 +2348,27 @@ body.rounded-avatars .world-sim-diff-charhead img {
 }
 
 @media (max-width: 720px) {
+    /* Locations list sits under the map on narrow screens (must follow desktop .world-sim-map-layout rules). */
+    .world-sim-map-layout {
+        flex-direction: column;
+    }
+
+    .world-sim-map-layout .world-sim-map {
+        flex: 1 1 60%;
+        min-height: 180px;
+    }
+
+    .world-sim-locations-panel {
+        flex: 0 0 auto;
+        width: 100%;
+        max-height: 40%;
+    }
+
+    .world-sim-locations-panel .world-sim-locations-list {
+        max-height: 100%;
+        overflow-y: auto;
+    }
+
     .world-sim-history-lane-label { max-width: 96px; }
     .world-sim-history-card-actions .menu_button { flex-basis: 100%; }
 }

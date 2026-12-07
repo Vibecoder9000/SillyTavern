@@ -25,7 +25,7 @@ import { getRun, getRunState, onRunChange } from './run-context.js';
 import { bindRunStepperEvents, describeRunStatus, initRunStepper } from './run-stepper.js';
 import { setPromptReviewer } from './llm.js';
 
-import { runCycle, runGuidedCycle, addCharacterToRoster, avatarToId, initializeCharacter, startRoleplayChat, openScene, deleteScene, commitScene, syncHiddenScenes, branchFromRevision } from './main.js';
+import { runCycle, runGuidedCycle, addCharacterToRoster, avatarToId, initializeCharacter, startRoleplayChat, openScene, deleteScene, commitScene, syncHiddenScenes } from './main.js';
 import { registerWorldSimTools } from './tools.js';
 import { initWorldSimMap, refreshMap, selectCharacterOnMap } from './map.js';
 import { CARD_CONTEXT_TOKEN_LIMIT, ensureCharacterCardContext, getCardContextStatus, saveEditedCardContext } from './card-summary.js';
@@ -46,6 +46,7 @@ let summaryBatchStatus = '';
 let activeSummaryEditor = null;
 let bulkInitQueue = null;
 let bulkInitPollTimer = null;
+let bulkInitPollingInFlight = false;
 let rosterScope = null; // 'cast' | 'all'; null = automatic (cast once it has members)
 let historyController = null;
 let searchTerm = '';
@@ -75,7 +76,10 @@ async function initializeWorldSimUi() {
         initRunStepper(stepper, { onShowOnGraph: showRevisionOnGraph });
         bindRunStepperEvents(stepper);
     }
-    onRunChange(() => updateStatusBar());
+    onRunChange(() => {
+        updateStatusBar();
+        if (bulkInitActive) void pollBulkInitializeQueue();
+    });
     setPromptReviewer((prompt, label) => promptWorldSimText({
         title: `Review the ${label} prompt`,
         message: 'This is exactly what will be sent. Edit it if you want, then send it.',
@@ -88,7 +92,9 @@ async function initializeWorldSimUi() {
         required: true,
     }));
     await renderAll();
-    initWorldSimMap(document.getElementById('world-sim-map'));
+    initWorldSimMap(document.getElementById('world-sim-map'), {
+        onLocationsChange: () => refreshMapEmptyOverlay(),
+    });
     ensureMapEmptyOverlay();
     refreshMapEmptyOverlay();
 }
@@ -197,6 +203,15 @@ function bindEvents() {
     $(document).on('click', '#world-sim-init-all', async (e) => {
         e.stopPropagation();
         if (bulkInitActive) {
+            const run = getRun();
+            const isMatchingRun = run && run.mode === 'initialize' && run.characterIds?.[0] === bulkInitQueue?.currentCharacterId;
+            if (!bulkInitQueue?.starting && !bulkInitPollingInFlight && (!isMatchingRun || run.detached)) {
+                const completed = bulkInitQueue?.currentIndex ?? 0;
+                const total = bulkInitQueue?.total ?? 0;
+                finishBulkInitializeQueue();
+                toastr.info(`Initialization paused after ${completed} of ${total} characters.`, 'World Sim');
+                return;
+            }
             bulkInitStopRequested = true;
             updateSetupProgress(bulkInitQueue?.currentIndex ?? 0, bulkInitQueue?.total ?? 0);
             updateStatusBar();
@@ -248,7 +263,10 @@ function bindEvents() {
         await resetWorldSimState();
         selectedCharacterId = null;
         expandedChars.clear();
-        if (activeSummaryEditor) await activeSummaryEditor.popup.completeCancelled();
+        if (activeSummaryEditor) {
+            activeSummaryEditor.discarding = true;
+            await activeSummaryEditor.popup.completeCancelled();
+        }
         selectCharacterOnMap(null);
         renderSettings();
         await renderAll();
@@ -465,6 +483,8 @@ function bindEvents() {
         $(this).addClass('active');
         $('.world-sim-tabpane').removeClass('active');
         $(`#world-sim-${tab}-tab`).addClass('active');
+        $('.world-sim-mtab').removeClass('active').filter(`[data-mtab="${tab}"]`).addClass('active');
+        $('.world-sim-app').attr('data-mtab', tab);
         if (tab === 'map') refreshMap();
         if (tab === 'history') void renderHistory();
         if (tab === 'conversations') renderConversations();
@@ -697,9 +717,17 @@ async function openSummaryEditor(id, characterName, trigger, regenerateOnOpen = 
         </div>
         <footer class="world-sim-summary-popup-actions">
             <span class="world-sim-summary-save-state" role="status" aria-live="polite"></span>
-            <button class="world-sim-summary-regenerate menu_button" type="button">
-                <i class="fa-solid fa-arrows-rotate"></i><span>Regenerate</span>
-            </button>
+            <div class="world-sim-summary-buttons">
+                <button class="world-sim-summary-discard menu_button" type="button" hidden>
+                    <span>Discard</span>
+                </button>
+                <button class="world-sim-summary-regenerate menu_button" type="button">
+                    <i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i><span>Regenerate</span>
+                </button>
+                <button class="world-sim-summary-close menu_button world-sim-primary" type="button">
+                    <span>Done</span>
+                </button>
+            </div>
         </footer>
     `;
 
@@ -707,7 +735,9 @@ async function openSummaryEditor(id, characterName, trigger, regenerateOnOpen = 
     const textarea = content.querySelector('.world-sim-summary-text');
     const status = content.querySelector('.world-sim-summary-status');
     const saveState = content.querySelector('.world-sim-summary-save-state');
+    const discardButton = content.querySelector('.world-sim-summary-discard');
     const regenerateButton = content.querySelector('.world-sim-summary-regenerate');
+    const closeButton = content.querySelector('.world-sim-summary-close');
     title.textContent = characterName;
     textarea.value = initialStatus.context?.text || '';
     status.textContent = regenerateOnOpen ? 'Preparing…' : initialStatus.label;
@@ -722,13 +752,18 @@ async function openSummaryEditor(id, characterName, trigger, regenerateOnOpen = 
         textarea,
         status,
         saveState,
+        discardButton,
         regenerateButton,
+        closeButton,
         dirty: false,
+        discarding: false,
+        closing: false,
         revision: 0,
         countTimer: null,
         saveTimer: null,
         savePromise: null,
         busyPromise: null,
+        abortController: null,
         outsidePointerHandler: null,
     };
 
@@ -738,8 +773,40 @@ async function openSummaryEditor(id, characterName, trigger, regenerateOnOpen = 
         leftAlign: true,
         animation: 'fast',
         onClosing: async () => {
-            if (session.busyPromise) await session.busyPromise;
-            return await persistSummaryDraft(session);
+            if (session.closing) return false;
+            session.closing = true;
+            let allowClose = false;
+            try {
+                if (session.abortController) {
+                    session.abortController.abort();
+                }
+                if (session.busyPromise) await session.busyPromise;
+                if (session.discarding) {
+                    allowClose = true;
+                    return true;
+                }
+                if (await persistSummaryDraft(session)) {
+                    allowClose = true;
+                    return true;
+                }
+
+                const discard = await confirmWorldSimAction({
+                    title: 'Discard unsaved changes?',
+                    message: 'This character context could not be saved.',
+                    detail: 'Close anyway and keep the previously saved context?',
+                    confirmLabel: 'Discard changes',
+                    icon: 'fa-triangle-exclamation',
+                    danger: true,
+                });
+                if (!discard) return false;
+                session.dirty = false;
+                clearTimeout(session.countTimer);
+                clearTimeout(session.saveTimer);
+                allowClose = true;
+                return true;
+            } finally {
+                if (!allowClose) session.closing = false;
+            }
         },
         onClose: () => {
             clearSummaryEditorTimers(session);
@@ -763,10 +830,15 @@ async function openSummaryEditor(id, characterName, trigger, regenerateOnOpen = 
     activeSummaryEditor = session;
 
     textarea.addEventListener('input', () => scheduleSummaryDraftSave(session));
+    discardButton.addEventListener('click', () => discardSummaryDraft(session));
     regenerateButton.addEventListener('click', () => void regenerateSummaryInEditor(session));
+    closeButton.addEventListener('click', () => void popup.completeAffirmative());
 
     session.outsidePointerHandler = event => {
-        if (!popup.dlg.open || popup.dlg !== document.activeElement?.closest('.popup')) return;
+        if (!popup.dlg.open || session.closing) return;
+        if (event.target instanceof Element && event.target.closest('#toast-container, .toast')) return;
+        const openDialogs = document.querySelectorAll('dialog.popup[open]');
+        if (openDialogs[openDialogs.length - 1] !== popup.dlg) return;
         const bounds = popup.dlg.getBoundingClientRect();
         const outside = event.clientX < bounds.left
             || event.clientX > bounds.right
@@ -780,11 +852,32 @@ async function openSummaryEditor(id, characterName, trigger, regenerateOnOpen = 
     await popupResult;
 }
 
+function updateSummaryDiscardVisibility(session) {
+    session.discardButton.hidden = !session.dirty || Boolean(session.abortController);
+}
+
+function discardSummaryDraft(session) {
+    if (session.abortController) return;
+    clearTimeout(session.countTimer);
+    clearTimeout(session.saveTimer);
+    session.revision++;
+    session.dirty = false;
+    const savedStatus = getCardContextStatus(session.id);
+    session.textarea.value = savedStatus.context?.text || '';
+    session.status.textContent = savedStatus.label;
+    session.status.dataset.state = savedStatus.state;
+    session.saveState.textContent = 'Changes discarded';
+    session.saveState.dataset.state = '';
+    updateSummaryDiscardVisibility(session);
+    session.textarea.focus();
+}
+
 function scheduleSummaryDraftSave(session) {
     session.dirty = true;
     session.revision++;
     session.saveState.textContent = '';
     session.saveState.dataset.state = '';
+    updateSummaryDiscardVisibility(session);
     clearTimeout(session.countTimer);
     clearTimeout(session.saveTimer);
 
@@ -807,10 +900,11 @@ function scheduleSummaryDraftSave(session) {
 async function persistSummaryDraft(session) {
     clearTimeout(session.saveTimer);
     if (session.savePromise) await session.savePromise;
+    clearTimeout(session.saveTimer);
     if (!session.dirty) return true;
 
     const draft = session.textarea.value;
-    session.saveState.textContent = '';
+    session.saveState.textContent = 'Saving…';
     session.saveState.dataset.state = '';
     session.savePromise = (async () => {
         try {
@@ -821,8 +915,9 @@ async function persistSummaryDraft(session) {
                 const nextStatus = getCardContextStatus(session.id);
                 session.status.textContent = nextStatus.label;
                 session.status.dataset.state = nextStatus.state;
-                session.saveState.textContent = '';
-                session.saveState.dataset.state = '';
+                session.saveState.textContent = 'Saved';
+                session.saveState.dataset.state = 'saved';
+                updateSummaryDiscardVisibility(session);
             } else {
                 scheduleSummaryDraftSave(session);
             }
@@ -830,6 +925,7 @@ async function persistSummaryDraft(session) {
         } catch (error) {
             session.saveState.textContent = error?.message || String(error);
             session.saveState.dataset.state = 'error';
+            updateSummaryDiscardVisibility(session);
             return false;
         } finally {
             session.savePromise = null;
@@ -839,19 +935,37 @@ async function persistSummaryDraft(session) {
 }
 
 async function regenerateSummaryInEditor(session) {
+    if (session.abortController) {
+        session.abortController.abort();
+        return;
+    }
     if (manualRunActive || summaryBatchActive || bulkInitActive || session.busyPromise) {
         toastr.warning('Finish the current World Sim operation first.', 'World Sim');
         return;
     }
-    if (!await persistSummaryDraft(session)) return;
+    clearTimeout(session.countTimer);
+    clearTimeout(session.saveTimer);
+    if (session.savePromise) {
+        try {
+            await session.savePromise;
+        } catch {
+            // Proceeding with regeneration replaces any invalid draft.
+        }
+    }
 
+    const controller = new AbortController();
+    session.abortController = controller;
     session.busyPromise = (async () => {
         const previousText = session.textarea.value;
+        const wasDirty = session.dirty;
         let succeeded = false;
+        let cancelled = false;
         session.textarea.readOnly = true;
         session.textarea.value = '';
         session.textarea.classList.add('world-sim-summary-streaming');
-        session.regenerateButton.disabled = true;
+        session.regenerateButton.classList.add('menu_button_warning');
+        session.regenerateButton.innerHTML = '<i class="fa-solid fa-stop" aria-hidden="true"></i><span>Cancel</span>';
+        updateSummaryDiscardVisibility(session);
         session.status.textContent = 'Preparing…';
         session.status.dataset.state = '';
         session.saveState.textContent = '';
@@ -860,6 +974,7 @@ async function regenerateSummaryInEditor(session) {
             const context = await ensureCharacterCardContext(session.id, {
                 force: true,
                 ignorePaused: true,
+                signal: controller.signal,
                 onProgress: message => {
                     session.status.textContent = message;
                 },
@@ -871,24 +986,36 @@ async function regenerateSummaryInEditor(session) {
             const nextStatus = getCardContextStatus(session.id);
             session.status.textContent = nextStatus.label;
             session.status.dataset.state = nextStatus.state;
-            session.saveState.textContent = '';
-            session.saveState.dataset.state = '';
+            session.saveState.textContent = 'Saved';
+            session.saveState.dataset.state = 'saved';
             toastr.success('Character context regenerated.', 'World Sim');
         } catch (error) {
+            cancelled = error?.name === 'AbortError';
             session.textarea.value = previousText;
-            session.saveState.textContent = error?.message || String(error);
-            session.saveState.dataset.state = 'error';
-            toastr.error(error?.message || String(error), 'World Sim Context');
+            session.dirty = wasDirty;
+            if (cancelled) {
+                session.saveState.textContent = 'Generation cancelled';
+                session.saveState.dataset.state = '';
+            } else {
+                session.saveState.textContent = error?.message || String(error);
+                session.saveState.dataset.state = 'error';
+                toastr.error(error?.message || String(error), 'World Sim Context');
+            }
         } finally {
+            if (session.abortController === controller) session.abortController = null;
             session.textarea.readOnly = false;
             session.textarea.classList.remove('world-sim-summary-streaming', 'world-sim-summary-streaming-reasoning');
-            session.regenerateButton.disabled = false;
+            session.regenerateButton.classList.remove('menu_button_warning');
+            session.regenerateButton.innerHTML = '<i class="fa-solid fa-arrows-rotate" aria-hidden="true"></i><span>Regenerate</span>';
             if (!succeeded) {
                 const priorStatus = getCardContextStatus(session.id);
-                session.status.textContent = priorStatus.context ? priorStatus.label : 'Generation failed';
+                session.status.textContent = priorStatus.context
+                    ? priorStatus.label
+                    : (cancelled ? 'No context' : 'Generation failed');
                 session.status.dataset.state = priorStatus.context ? priorStatus.state : 'missing';
             }
-            session.textarea.focus();
+            updateSummaryDiscardVisibility(session);
+            if (session.textarea.isConnected && session.popup?.dlg?.open) session.textarea.focus();
             updateStatusBar();
         }
     })();
@@ -1078,7 +1205,7 @@ async function openGuidedRunPanel({ baseRevisionId = null, parentSummary = '' } 
     const popup = new Popup(content, POPUP_TYPE.DISPLAY, '', { wider: true, large: true, leftAlign: true, animation: 'fast' });
     popup.dlg.classList.add('world-sim-dialog', 'world-sim-guided-dialog');
     popup.dlg.setAttribute('aria-labelledby', 'world-sim-guided-dialog-title');
-    let outcome = null;
+    let submittedRequest = null;
     textarea.addEventListener('input', () => { submit.disabled = !textarea.value.trim(); });
     cancel.addEventListener('click', () => void popup.completeCancelled());
     submit.addEventListener('click', async () => {
@@ -1095,40 +1222,50 @@ async function openGuidedRunPanel({ baseRevisionId = null, parentSummary = '' } 
             return;
         }
 
-        submit.disabled = true;
-        cancel.disabled = true;
-        guidedRunActive = true;
-        manualRunActive = true;
-        summaryBatchStatus = 'Guided event';
-        updateStatusBar();
-        try {
-            outcome = await runGuidedCycle({
-                guidance,
-                baseRevisionId,
-                includedCharacterIds,
-                excludedCharacterIds,
-                exactCharacterSelection: exact.checked,
-            });
-            if (outcome?.status === 'complete') {
-                await popup.completeAffirmative();
-                await renderAll();
-            } else if (outcome?.status !== 'cancelled') {
-                toastr.warning(outcome?.reason || 'The guided event did not complete.', 'World Sim');
-            }
-        } catch (error) {
-            console.error(error);
-            toastr.error(error?.message || String(error), 'World Sim');
-        } finally {
-            guidedRunActive = false;
-            manualRunActive = false;
-            summaryBatchStatus = '';
-            updateStatusBar();
-            if (submit.isConnected) submit.disabled = !textarea.value.trim();
-            if (cancel.isConnected) cancel.disabled = false;
-        }
+        submittedRequest = {
+            guidance,
+            baseRevisionId,
+            includedCharacterIds,
+            excludedCharacterIds,
+            exactCharacterSelection: exact.checked,
+        };
+        await popup.completeAffirmative();
     });
 
     await popup.show();
+    if (!submittedRequest) return null;
+    return await executeGuidedRun(submittedRequest);
+}
+
+async function executeGuidedRun(request) {
+    if (manualRunActive || summaryBatchActive || bulkInitActive) {
+        toastr.warning('Finish or pause the current World Sim operation first.', 'World Sim');
+        return null;
+    }
+
+    let outcome = null;
+    guidedRunActive = true;
+    manualRunActive = true;
+    summaryBatchStatus = request.baseRevisionId ? 'Branching event' : 'Guided event';
+    updateStatusBar();
+    try {
+        outcome = await runGuidedCycle(request);
+        if (outcome?.status === 'complete') {
+            await renderAll();
+        } else if (outcome?.status === 'failed') {
+            toastr.error(outcome?.reason || 'The guided event failed.', 'World Sim');
+        } else if (outcome?.status !== 'cancelled') {
+            toastr.warning(outcome?.reason || 'The guided event did not complete.', 'World Sim');
+        }
+    } catch (error) {
+        console.error(error);
+        toastr.error(error?.message || String(error), 'World Sim');
+    } finally {
+        guidedRunActive = false;
+        manualRunActive = false;
+        summaryBatchStatus = '';
+        updateStatusBar();
+    }
     return outcome;
 }
 
@@ -1193,20 +1330,21 @@ async function openRevisionDetails(revisionId) {
     const popup = new Popup(content, POPUP_TYPE.DISPLAY, '', { wider: true, large: true, leftAlign: true });
     popup.dlg.classList.add('world-sim-dialog', 'world-sim-revision-dialog');
     popup.dlg.setAttribute('aria-labelledby', 'world-sim-revision-dialog-title');
+    let pendingBranchGuidance = '';
     button.addEventListener('click', async () => {
-        const guidance = textarea.value;
-        if (!guidance.trim()) return;
-        button.disabled = true;
-        const result = await branchFromRevision(revisionId, guidance);
-        if (result?.status === 'complete') {
-            await popup.completeAffirmative();
-            await renderAll();
-        } else {
-            button.disabled = false;
-            toastr.warning(result?.reason || 'The branch did not complete.', 'World Sim');
+        const guidance = textarea.value.trim();
+        if (!guidance) return;
+        if (manualRunActive || summaryBatchActive || bulkInitActive) {
+            toastr.warning('Finish or pause the current World Sim operation first.', 'World Sim');
+            return;
         }
+        pendingBranchGuidance = guidance;
+        await popup.completeAffirmative();
     });
     await popup.show();
+    if (pendingBranchGuidance) {
+        await executeGuidedRun({ baseRevisionId: revisionId, guidance: pendingBranchGuidance });
+    }
 }
 
 /**
@@ -1496,6 +1634,7 @@ async function startBulkInitializeQueue(targets) {
         total: targets.length,
         currentIndex: 0,
         currentCharacterId: null,
+        starting: false,
         autoAdvance: shouldBulkInitializeAutoAdvance(),
         unattended: canBulkInitializeUnattended(),
     };
@@ -1527,14 +1666,31 @@ async function continueBulkInitializeQueue() {
     }
 
     bulkInitQueue.currentCharacterId = id;
+    bulkInitQueue.starting = true;
     await saveWorldSimState();
+    if (!bulkInitQueue || bulkInitQueue.currentCharacterId !== id) return;
+    if (bulkInitStopRequested) {
+        const completed = bulkInitQueue.currentIndex;
+        const total = bulkInitQueue.total;
+        finishBulkInitializeQueue();
+        toastr.info(`Initialization paused after ${completed} of ${total} characters.`, 'World Sim');
+        return;
+    }
     updateSetupProgress(bulkInitQueue.currentIndex, bulkInitQueue.total, bulkInitQueue.unattended ? 'Initializing' : 'Waiting');
     renderRoster();
     refreshMap();
     updateStatusBar();
 
-    await initializeCharacter(id);
+    try {
+        await initializeCharacter(id);
+    } finally {
+        if (bulkInitQueue && bulkInitQueue.currentCharacterId === id) {
+            bulkInitQueue.starting = false;
+        }
+    }
+    if (!bulkInitQueue || bulkInitQueue.currentCharacterId !== id) return;
     startBulkInitializePolling();
+    await pollBulkInitializeQueue();
 }
 
 function startBulkInitializePolling() {
@@ -1552,50 +1708,74 @@ function stopBulkInitializePolling() {
 }
 
 async function pollBulkInitializeQueue() {
+    if (bulkInitPollingInFlight) return;
     if (!bulkInitQueue) {
         stopBulkInitializePolling();
         return;
     }
+    if (bulkInitQueue.starting) return;
+    bulkInitPollingInFlight = true;
+    let shouldContinue = false;
+    try {
+        const id = bulkInitQueue.currentCharacterId;
+        const target = id ? getRosterCharacter(id) : null;
+        if (target?.initialized) {
+            bulkInitQueue.currentIndex += 1;
+            bulkInitQueue.currentCharacterId = null;
+            stopBulkInitializePolling();
+            await saveWorldSimState();
+            if (!bulkInitQueue) return;
+            renderRoster();
+            refreshMap();
+            updateStatusBar();
 
-    const id = bulkInitQueue.currentCharacterId;
-    const target = id ? getRosterCharacter(id) : null;
-    if (target?.initialized) {
-        bulkInitQueue.currentIndex += 1;
-        bulkInitQueue.currentCharacterId = null;
-        stopBulkInitializePolling();
-        await saveWorldSimState();
-        renderRoster();
-        refreshMap();
-        updateStatusBar();
+            if (bulkInitStopRequested) {
+                const completed = bulkInitQueue.currentIndex;
+                const total = bulkInitQueue.total;
+                finishBulkInitializeQueue();
+                toastr.info(`Initialization paused after ${completed} of ${total} characters.`, 'World Sim');
+                return;
+            }
 
-        if (bulkInitStopRequested) {
+            if (!bulkInitQueue.autoAdvance && bulkInitQueue.currentIndex < bulkInitQueue.total) {
+                finishBulkInitializeQueue();
+                toastr.info('Bulk initialize paused because Auto-continue after tools is off.', 'World Sim');
+                return;
+            }
+
+            shouldContinue = true;
+            return;
+        }
+
+        if (!target) {
+            finishBulkInitializeQueue();
+            return;
+        }
+
+        const run = getRun();
+        const isMatchingRun = run && run.mode === 'initialize' && run.characterIds?.[0] === id;
+        if (!isMatchingRun && !target.initialized) {
+            const completed = bulkInitQueue.currentIndex;
+            const total = bulkInitQueue.total;
+            finishBulkInitializeQueue();
+            toastr.warning(
+                completed
+                    ? `Initialization stopped after ${completed} of ${total} characters.`
+                    : 'Bulk initialize stopped before the current character finished.',
+                'World Sim',
+            );
+            return;
+        }
+        if (bulkInitStopRequested && run?.detached) {
             const completed = bulkInitQueue.currentIndex;
             const total = bulkInitQueue.total;
             finishBulkInitializeQueue();
             toastr.info(`Initialization paused after ${completed} of ${total} characters.`, 'World Sim');
-            return;
         }
-
-        if (!bulkInitQueue.autoAdvance && bulkInitQueue.currentIndex < bulkInitQueue.total) {
-            finishBulkInitializeQueue();
-            toastr.info('Bulk initialize paused because Auto-continue after tools is off.', 'World Sim');
-            return;
-        }
-
-        await continueBulkInitializeQueue();
-        return;
+    } finally {
+        bulkInitPollingInFlight = false;
     }
-
-    if (!target) {
-        finishBulkInitializeQueue();
-        return;
-    }
-
-    const run = getRun();
-    if (!run && !target.initialized && bulkInitQueue.unattended) {
-        finishBulkInitializeQueue();
-        toastr.warning('Bulk initialize stopped before the current character finished.', 'World Sim');
-    }
+    if (shouldContinue) await continueBulkInitializeQueue();
 }
 
 function finishBulkInitializeQueue() {
