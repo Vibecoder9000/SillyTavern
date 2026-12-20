@@ -12,6 +12,9 @@ To report a security vulnerability, please follow these steps:
 4. If applicable, include steps or a PoC (Proof of Concept) to reproduce the vulnerability.
 5. Submit the report.
 
+You can also report a vulnerability privately through GitHub's private vulnerability reporting:
+https://github.com/Vibecoder9000/SillyTavern/security/advisories/new
+
 Once we receive the private report notification, we will promptly investigate and assess the reported vulnerability.
 
 Please do not disclose any potential vulnerabilities in public repositories, issue trackers, or forums until we have had a chance to review and address the issue.
