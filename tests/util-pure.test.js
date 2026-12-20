@@ -99,6 +99,11 @@ describe('normalizeZipEntryPath', () => {
         expect(normalizeZipEntryPath('')).toBeNull();
         expect(normalizeZipEntryPath('   ')).toBeNull();
     });
+
+    test('should reject entries that normalize to nothing', () => {
+        expect(normalizeZipEntryPath('/')).toBeNull();
+        expect(normalizeZipEntryPath('\\')).toBeNull();
+    });
 });
 
 describe('deepMerge', () => {

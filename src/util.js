@@ -359,6 +359,10 @@ export function normalizeZipEntryPath(entryName) {
         normalized = normalized.slice(1);
     }
 
+    if (!normalized) {
+        return null;
+    }
+
     return normalized;
 }
 
