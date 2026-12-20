@@ -2,6 +2,9 @@
 
 name: Create Docker Image (Release and Staging)
 
+permissions:
+  contents: read
+
 on:
   release:
     # Allow pre-releases
@@ -23,6 +26,9 @@ jobs:
   build:
     if: github.repository == 'SillyTavern/SillyTavern'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
 
     steps:
       # Workaround for GitHub repo names containing uppercase characters
