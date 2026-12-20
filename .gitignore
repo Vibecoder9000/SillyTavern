@@ -26,6 +26,7 @@ public/stats.json
 /docker/user
 /docker/extensions
 /docker/data
+/docker/dist
 .DS_Store
 public/settings.json
 /thumbnails
@@ -33,6 +34,7 @@ whitelist.txt
 .vscode/**
 !.vscode/extensions.json
 .idea/
+.windsurf/
 secrets.json
 /dist
 /backups/
@@ -51,7 +53,20 @@ public/error/
 /default/scaffold
 public/scripts/extensions/third-party
 /certs
+/uploads
+/uploads backup 2
+/uploads 2
 .aider*
 .env
 /StartDev.bat
-
+yarn.lock
+*.code-workspace
+test-results/
+uploads backup/
+models/
+images/
+# Unrelated project workspaces occasionally created at the repository root.
+/artifacts/
+/blender-leafa-duo/
+AGENTS.md
+.tmp_birefnet_toonout/

@@ -9,10 +9,9 @@ import {
     getRequestHeaders,
     substituteParams,
     eventSource,
-    event_types,
     getCurrentChatId,
     printCharactersDebounced,
-    setCharacterId,
+    selectCharacterById,
     setEditedMessageId,
     chat,
     getFirstDisplayedMessageId,
@@ -21,54 +20,56 @@ import {
     saveChatConditional,
     setAnimationDuration,
     ANIMATION_DURATION_DEFAULT,
-    setActiveGroup,
     setActiveCharacter,
     entitiesFilter,
     doNewChat,
+    online_status,
     messageFormatting,
+    extension_prompt_types,
+    extension_prompt_roles,
+    deleteMessage,
+    settingsReady,
 } from '../script.js';
+import { event_types } from './events.js';
 import { isMobile, initMovingUI, favsToHotswap } from './RossAscends-mods.js';
 import {
     groups,
-    resetSelectedGroup,
 } from './group-chats.js';
 import {
     instruct_presets,
     loadInstructMode,
     names_behavior_types,
     selectInstructPreset,
+    updateBindModelTemplatesState,
 } from './instruct-mode.js';
 
-import { getTagsList, tag_import_setting, tag_map, tags } from './tags.js';
+import { tag_import_setting, tag_map, tag_sort_mode, tags } from './tags.js';
 import { tokenizers } from './tokenizers.js';
 import { BIAS_CACHE } from './logit-bias.js';
 import { renderTemplateAsync } from './templates.js';
 
-import { countOccurrences, debounce, delay, download, getFileText, getStringHash, isOdd, isTrueBoolean, onlyUnique, resetScrollHeight, shuffle, sortMoments, stringToRange, timestampToMoment } from './utils.js';
+import { countOccurrences, debounce, delay, download, getFileText, getSanitizedFilename, getStringHash, isOdd, isTrueBoolean, onlyUnique, resetScrollHeight, shuffle, stringToRange, timestampToMoment } from './utils.js';
 import { FILTER_TYPES } from './filters.js';
 import { PARSER_FLAG, SlashCommandParser } from './slash-commands/SlashCommandParser.js';
 import { SlashCommand } from './slash-commands/SlashCommand.js';
 import { ARGUMENT_TYPE, SlashCommandArgument, SlashCommandNamedArgument } from './slash-commands/SlashCommandArgument.js';
-import { AUTOCOMPLETE_SELECT_KEY, AUTOCOMPLETE_WIDTH } from './autocomplete/AutoComplete.js';
+import { AUTOCOMPLETE_SELECT_KEY, AUTOCOMPLETE_STATE, AUTOCOMPLETE_WIDTH } from './autocomplete/AutoComplete.js';
 import { SlashCommandEnumValue, enumTypes } from './slash-commands/SlashCommandEnumValue.js';
 import { commonEnumProviders, enumIcons } from './slash-commands/SlashCommandCommonEnumsProvider.js';
 import { POPUP_TYPE, callGenericPopup, fixToastrForDialogs } from './popup.js';
 import { loadSystemPrompts } from './sysprompt.js';
 import { fuzzySearchCategories } from './filters.js';
 import { accountStorage } from './util/AccountStorage.js';
+import { extractDominantColor, generateThemePalette, deriveBackgroundName } from './util/ThemeGenerator.js';
 import { DEFAULT_REASONING_TEMPLATE, loadReasoningTemplates } from './reasoning.js';
-
-export {
-    loadPowerUserSettings,
-    loadMovingUIState,
-    collapseNewlines,
-    playMessageSound,
-    fixMarkdown,
-    power_user,
-    send_on_enter_options,
-    getContextSettings,
-    applyPowerUserSettings,
-};
+import { loadReasoningRewritePresets } from './reasoning-rewrite.js';
+import { bindModelTemplates } from './chat-templates.js';
+import { IMAGE_OVERSWIPE, MEDIA_DISPLAY } from './constants.js';
+import { DEFAULT_NARRATIVE_SEED_SETTINGS } from './narrative-seed-core.js';
+import { t } from './i18n.js';
+import { getBackgroundPath, isCustomBackgroundUrl } from './backgrounds.js';
+import { persona_description_positions as _persona_description_positions } from './personas.js';
+import { getChatWorkspaceTabCount, requestWorkspaceTabsDisable, setChatWorkspaceTabsEnabled } from './chat-workspace-bridge.js';
 
 export const toastPositionClasses = [
     'toast-top-left',
@@ -86,6 +87,21 @@ const MAX_RESPONSE_UNLOCKED = 64 * 1024;
 const unlockedMaxContextStep = 512;
 const maxContextMin = 512;
 const maxContextStep = 64;
+const CHAT_INLINE_IMAGE_MAX_DIMENSION_MIN = 512;
+const CHAT_INLINE_IMAGE_MAX_DIMENSION_MAX = 4096;
+const CHAT_INLINE_IMAGE_MAX_DIMENSION_DEFAULT = 2048;
+
+function normalizeChatInlineImageMaxDimension(value) {
+    const numericValue = Number(value);
+    if (value === null || value === '' || !Number.isFinite(numericValue)) {
+        return CHAT_INLINE_IMAGE_MAX_DIMENSION_DEFAULT;
+    }
+
+    return Math.min(
+        CHAT_INLINE_IMAGE_MAX_DIMENSION_MAX,
+        Math.max(CHAT_INLINE_IMAGE_MAX_DIMENSION_MIN, Math.round(numericValue)),
+    );
+}
 
 const defaultStoryString = '{{#if system}}{{system}}\n{{/if}}{{#if description}}{{description}}\n{{/if}}{{#if personality}}{{char}}\'s personality: {{personality}}\n{{/if}}{{#if scenario}}Scenario: {{scenario}}\n{{/if}}{{#if persona}}{{persona}}\n{{/if}}';
 const defaultExampleSeparator = '***';
@@ -105,25 +121,127 @@ export const chat_styles = {
     DOCUMENT: 2,
 };
 
-const send_on_enter_options = {
+export const send_on_enter_options = {
     DISABLED: -1,
     AUTO: 0,
     ENABLED: 1,
 };
 
-export const persona_description_positions = {
-    IN_PROMPT: 0,
-    /**
-     * @deprecated Use persona_description_positions.IN_PROMPT instead.
-     */
-    AFTER_CHAR: 1,
-    TOP_AN: 2,
-    BOTTOM_AN: 3,
-    AT_DEPTH: 4,
-    NONE: 9,
+const LAYOUT_PLUS_PLUS_MOBILE_BREAKPOINT = 1000;
+const DEFAULT_LAYOUT_PLUS_PLUS_MODES = Object.freeze({
+    desktop: true,
+    mobile: false,
+});
+export const LAYOUT_PLUS_PLUS_PANEL_MIN_WIDTH = 280;
+export const LAYOUT_PLUS_PLUS_PANEL_MAX_WIDTH = 1600;
+const LAYOUT_PLUS_PLUS_PANEL_VIEWPORT_MARGIN = 24;
+const DEFAULT_LAYOUT_PLUS_PLUS_PANEL_WIDTHS = Object.freeze({
+    settings: 360,
+    characterDetail: 360,
+    characterGrid: 700,
+});
+
+function normalizeLayoutPlusPlusPanelWidths(widths) {
+    const normalized = { ...DEFAULT_LAYOUT_PLUS_PLUS_PANEL_WIDTHS };
+    if (!widths || typeof widths !== 'object' || Array.isArray(widths)) return normalized;
+
+    for (const key of Object.keys(normalized)) {
+        const width = widths[key];
+        if (typeof width === 'number' && Number.isFinite(width)) {
+            normalized[key] = Math.min(LAYOUT_PLUS_PLUS_PANEL_MAX_WIDTH, Math.max(LAYOUT_PLUS_PLUS_PANEL_MIN_WIDTH, Math.round(width)));
+        }
+    }
+    return normalized;
+}
+
+export function getLayoutPlusPlusEffectivePanelMaxWidth() {
+    const viewportWidth = document.documentElement?.clientWidth || window.innerWidth || LAYOUT_PLUS_PLUS_PANEL_MAX_WIDTH;
+    const navBarWidth = parseFloat(getComputedStyle(document.body).getPropertyValue('--nav-bar-width')) || 50;
+    return Math.max(
+        LAYOUT_PLUS_PLUS_PANEL_MIN_WIDTH,
+        Math.min(LAYOUT_PLUS_PLUS_PANEL_MAX_WIDTH, Math.floor(viewportWidth - navBarWidth - LAYOUT_PLUS_PLUS_PANEL_VIEWPORT_MARGIN)),
+    );
+}
+
+export function getLayoutPlusPlusCharacterWidthKey(charListGridOverride) {
+    const panel = document.getElementById('right-nav-panel');
+    const isGrid = typeof charListGridOverride === 'boolean'
+        ? charListGridOverride
+        : document.body.classList.contains('charListGrid');
+    return isGrid && panel?.dataset.menuType === 'characters'
+        ? 'characterGrid'
+        : 'characterDetail';
+}
+
+export function applyLayoutPlusPlusPanelWidths({ charListGrid } = {}) {
+    power_user.layout_plus_plus_panel_widths = normalizeLayoutPlusPlusPanelWidths(power_user.layout_plus_plus_panel_widths);
+    const desktopLayout = document.body.classList.contains('layout-plus-plus-desktop');
+    const effectiveMaxWidth = getLayoutPlusPlusEffectivePanelMaxWidth();
+    const settingsWidth = Math.min(power_user.layout_plus_plus_panel_widths.settings, effectiveMaxWidth);
+    const characterDetailWidth = Math.min(power_user.layout_plus_plus_panel_widths.characterDetail, effectiveMaxWidth);
+    const characterGridWidth = Math.min(power_user.layout_plus_plus_panel_widths.characterGrid, effectiveMaxWidth);
+
+    const bodyStyle = document.body.style;
+    const nextSettingsWidth = desktopLayout ? `${settingsWidth}px` : '360px';
+    const nextDetailWidth = desktopLayout ? `${characterDetailWidth}px` : '360px';
+    const nextGridWidth = desktopLayout ? `${characterGridWidth}px` : '700px';
+
+    if (bodyStyle.getPropertyValue('--layout-plus-plus-settings-panel-width') !== nextSettingsWidth) {
+        bodyStyle.setProperty('--layout-plus-plus-settings-panel-width', nextSettingsWidth);
+    }
+    if (bodyStyle.getPropertyValue('--layout-plus-plus-character-detail-width') !== nextDetailWidth) {
+        bodyStyle.setProperty('--layout-plus-plus-character-detail-width', nextDetailWidth);
+    }
+    if (bodyStyle.getPropertyValue('--layout-plus-plus-character-grid-width') !== nextGridWidth) {
+        bodyStyle.setProperty('--layout-plus-plus-character-grid-width', nextGridWidth);
+    }
+
+    const settingsHandle = document.getElementById('layout-plus-plus-settings-resize-handle');
+    const characterHandle = document.getElementById('layout-plus-plus-character-resize-handle');
+    const maxWidthStr = String(effectiveMaxWidth);
+    const settingsWidthStr = String(settingsWidth);
+    const activeCharacterWidthStr = String(getLayoutPlusPlusCharacterWidthKey(charListGrid) === 'characterGrid' ? characterGridWidth : characterDetailWidth);
+    if (settingsHandle) {
+        if (settingsHandle.getAttribute('aria-valuemax') !== maxWidthStr) settingsHandle.setAttribute('aria-valuemax', maxWidthStr);
+        if (settingsHandle.getAttribute('aria-valuenow') !== settingsWidthStr) settingsHandle.setAttribute('aria-valuenow', settingsWidthStr);
+    }
+    if (characterHandle) {
+        if (characterHandle.getAttribute('aria-valuemax') !== maxWidthStr) characterHandle.setAttribute('aria-valuemax', maxWidthStr);
+        if (characterHandle.getAttribute('aria-valuenow') !== activeCharacterWidthStr) characterHandle.setAttribute('aria-valuenow', activeCharacterWidthStr);
+    }
+}
+
+export function setLayoutPlusPlusPanelWidth(key, width) {
+    power_user.layout_plus_plus_panel_widths = normalizeLayoutPlusPlusPanelWidths(power_user.layout_plus_plus_panel_widths);
+    const normalizedWidth = Math.min(getLayoutPlusPlusEffectivePanelMaxWidth(), Math.max(LAYOUT_PLUS_PLUS_PANEL_MIN_WIDTH, Math.round(Number(width))));
+    if (!Object.hasOwn(power_user.layout_plus_plus_panel_widths, key) || !Number.isFinite(normalizedWidth)) return null;
+    power_user.layout_plus_plus_panel_widths[key] = normalizedWidth;
+    applyLayoutPlusPlusPanelWidths();
+    return normalizedWidth;
+}
+
+export function resetLayoutPlusPlusPanelWidths() {
+    power_user.layout_plus_plus_panel_widths = { ...DEFAULT_LAYOUT_PLUS_PLUS_PANEL_WIDTHS };
+    applyLayoutPlusPlusPanelWidths();
+}
+
+export const persona_description_positions = _persona_description_positions;
+
+export const DEFAULT_REASONING_REWRITE_PROMPT = 'You are given recent conversation context and a reasoning trace produced by another model during a chat conversation. Rewrite the reasoning according to the user\'s goal below.\n\nPreserve factual details, numbers, uncertainty, corrections, and causal relationships. Do not alter the final answer or invent unsupported facts. Output only the rewritten reasoning, nothing else.';
+
+const defaultReasoningRewrite = {
+    enabled: false,
+    profile_id: '',
+    context_depth: 2,
+    goal: '',
+    goal_preset: 'Default',
+    prompt_preset: 'Default',
+    prompt: DEFAULT_REASONING_REWRITE_PROMPT,
+    temperature: 0.7,
+    max_tokens: 4096,
 };
 
-let power_user = {
+export const power_user = {
     charListGrid: false,
     tokenizer: tokenizers.BEST_MATCH,
     token_padding: 64,
@@ -141,11 +259,17 @@ let power_user = {
     },
     markdown_escape_strings: '',
     chat_truncation: 100,
+    chat_inline_image_messages: 0,
+    chat_inline_image_max_dimension: CHAT_INLINE_IMAGE_MAX_DIMENSION_DEFAULT,
+    chat_inline_image_conversion: 'default',
     streaming_fps: 30,
     smooth_streaming: false,
+    smooth_streaming_no_think: false,
     smooth_streaming_speed: 50,
+    stream_fade_in: false,
 
     fast_ui_mode: true,
+    chat_workspace_tabs_enabled: true,
     avatar_style: avatar_styles.ROUND,
     chat_display: chat_styles.DEFAULT,
     toastr_position: defaultToastPosition,
@@ -205,6 +329,7 @@ let power_user = {
     hideChatAvatars_enabled: false,
     max_context_unlocked: false,
     message_token_count_enabled: false,
+    message_cost_enabled: false,
     expand_message_actions: false,
     enableZenSliders: false,
     enableLabMode: false,
@@ -219,6 +344,7 @@ let power_user = {
     enable_auto_select_input: false,
     enable_md_hotkeys: false,
     tag_import_setting: tag_import_setting.ASK,
+    tag_sort_mode: tag_sort_mode.MANUAL,
     disable_group_trimming: false,
     single_line: false,
 
@@ -236,19 +362,19 @@ let power_user = {
         first_output_sequence: '',
         last_input_sequence: '',
         last_output_sequence: '',
-        system_sequence_prefix: '',
-        system_sequence_suffix: '',
+        story_string_prefix: '',
+        story_string_suffix: '',
         stop_sequence: '',
         wrap: true,
         macro: true,
         names_behavior: names_behavior_types.FORCE,
         activation_regex: '',
-        derived: false,
         bind_to_context: false,
         user_alignment_message: '',
         system_same_as_user: false,
         /** @deprecated Use output_suffix instead */
         separator_sequence: '',
+        sequences_as_stop_strings: true,
     },
 
     context: {
@@ -258,10 +384,18 @@ let power_user = {
         example_separator: defaultExampleSeparator,
         use_stop_strings: true,
         names_as_stop_strings: true,
+        story_string_position: extension_prompt_types.IN_PROMPT,
+        story_string_role: extension_prompt_roles.SYSTEM,
+        story_string_depth: 1,
     },
 
+    instruct_derived: false,
     context_derived: false,
     context_size_derived: false,
+    /** User-defined model identifier / chat template hash to instruct/context template mappings */
+    model_templates_mappings: {},
+    /** The chat template hash of the currently loaded model, if any; used when deriving mappings */
+    chat_template_hash: '',
 
     sysprompt: {
         enabled: true,
@@ -270,16 +404,24 @@ let power_user = {
         post_history: '',
     },
 
+    narrative_seed: { ...DEFAULT_NARRATIVE_SEED_SETTINGS },
+
     reasoning: {
         name: DEFAULT_REASONING_TEMPLATE,
         auto_parse: false,
         add_to_prompts: false,
         auto_expand: false,
         show_hidden: false,
-        prefix: '<think>\n',
-        suffix: '\n</think>',
-        separator: '\n\n',
+        prefix: '<think>',
+        suffix: '</think>',
+        separator: '\n',
         max_additions: 1,
+    },
+
+    reasoning_rewrite: { ...defaultReasoningRewrite },
+
+    workspace_last_chat: {
+        max_chars: 8000,
     },
 
     personas: {},
@@ -298,6 +440,7 @@ let power_user = {
     custom_stopping_strings_macro: true,
     fuzzy_search: false,
     encode_tags: false,
+    experimental_macro_engine: true,
     servers: [],
     bogus_folders: false,
     zoomed_avatar_magnification: false,
@@ -306,6 +449,7 @@ let power_user = {
     stscript: {
         matching: 'fuzzy',
         autocomplete: {
+            state: AUTOCOMPLETE_STATE.ALWAYS,
             autoHide: false,
             style: 'theme',
             font: {
@@ -316,6 +460,8 @@ let power_user = {
                 right: AUTOCOMPLETE_WIDTH.CHAT,
             },
             select: AUTOCOMPLETE_SELECT_KEY.TAB + AUTOCOMPLETE_SELECT_KEY.ENTER,
+            /** Whether to show macro autocomplete in all macro-enabled fields (not just expanded editors) */
+            showInAllMacroFields: false,
         },
         parser: {
             /**@type {Object.<PARSER_FLAG,boolean>} */
@@ -323,7 +469,9 @@ let power_user = {
         },
     },
     restore_user_input: true,
+    llamacpp_jspace_analyzer: false,
     reduced_motion: false,
+    left_tab_animation_speed: 'medium',
     compact_input_area: true,
     show_swipe_num_all_messages: false,
     auto_connect: false,
@@ -333,10 +481,31 @@ let power_user = {
     external_media_forbidden_overrides: [],
     pin_styles: true,
     click_to_edit: false,
+    layout_plus_plus: true,
+    layout_plus_plus_modes: { ...DEFAULT_LAYOUT_PLUS_PLUS_MODES },
+    layout_plus_plus_panel_widths: { ...DEFAULT_LAYOUT_PLUS_PLUS_PANEL_WIDTHS },
+    hide_tool_messages: false,
+    auto_list_directory_context: false,
+    enable_dangerous_tools: false,
+    enable_image_generation: false,
+    sd_tool_url: '',
+    enable_browser_tools: false,
+    tool_click_to_execute: true,
+    tool_bypass_mcp_mutable_warning: true,
+    tool_auto_continue: true,
+    tool_output_truncation_limit: 4092,
+    tool_max_stop_sequences: 0,
+    mcp: {
+        servers: [],
+    },
+    media_display: MEDIA_DISPLAY.LIST,
+    image_overswipe: IMAGE_OVERSWIPE.GENERATE,
 };
 
 let themes = [];
 let movingUIPresets = [];
+let workspaceTabsTogglePending = false;
+/** @type {ContextSettings[]} */
 export let context_presets = [];
 
 const storage_keys = {
@@ -350,6 +519,9 @@ const contextControls = [
     { id: 'context_chat_start', property: 'chat_start', isCheckbox: false, isGlobalSetting: false },
     { id: 'context_use_stop_strings', property: 'use_stop_strings', isCheckbox: true, isGlobalSetting: false, defaultValue: false },
     { id: 'context_names_as_stop_strings', property: 'names_as_stop_strings', isCheckbox: true, isGlobalSetting: false, defaultValue: true },
+    { id: 'context_story_string_position', property: 'story_string_position', isCheckbox: false, isGlobalSetting: false, defaultValue: extension_prompt_types.IN_PROMPT, trigger: true },
+    { id: 'context_story_string_depth', property: 'story_string_depth', isCheckbox: false, isGlobalSetting: false, defaultValue: 1 },
+    { id: 'context_story_string_role', property: 'story_string_role', isCheckbox: false, isGlobalSetting: false, defaultValue: extension_prompt_roles.SYSTEM },
 
     // Existing power user settings
     { id: 'always-force-name2-checkbox', property: 'always_force_name2', isCheckbox: true, isGlobalSetting: true, defaultValue: true },
@@ -362,12 +534,19 @@ const debug_functions = [];
 
 const setHotswapsDebounced = debounce(favsToHotswap);
 
-function playMessageSound() {
-    if (!power_user.play_message_sound) {
+/**
+ * Plays the message sound if enabled in power user settings.
+ * Passes through the `force` parameter to override settings.
+ * @param {object} [param] Arguments object.
+ * @param {boolean} [param.force] Whether to force play the sound.
+ * @returns {void}
+ */
+export function playMessageSound({ force } = {}) {
+    if (!power_user.play_message_sound && !force) {
         return;
     }
 
-    if (power_user.play_sound_unfocused && browser_has_focus) {
+    if (power_user.play_sound_unfocused && browser_has_focus && !force) {
         return;
     }
 
@@ -387,7 +566,7 @@ function playMessageSound() {
  * @example
  * collapseNewlines("\n\n\n"); // "\n"
  */
-function collapseNewlines(x) {
+export function collapseNewlines(x) {
     return x.replaceAll(/\n+/g, '\n');
 }
 
@@ -408,7 +587,7 @@ function collapseNewlines(x) {
  * // and you HAVE to handle the cases where multiple pairs of asterisks exist in the same line
  * "^example * text* * harder problem *\n" // "^example *text* *harder problem*\n"
  */
-function fixMarkdown(text, forDisplay) {
+export function fixMarkdown(text, forDisplay) {
     // Find pairs of formatting characters and capture the text in between them
     const format = /([*_]{1,2})([\s\S]*?)\1/gm;
     let matches = [];
@@ -454,6 +633,11 @@ function switchHotswap() {
     $('#hotswapEnabled').prop('checked', power_user.hotswap_enabled);
 }
 
+function switchChatWorkspaceTabs() {
+    setChatWorkspaceTabsEnabled(power_user.chat_workspace_tabs_enabled);
+    $('#chat_workspace_tabs_enabled').prop('checked', power_user.chat_workspace_tabs_enabled);
+}
+
 function switchTimer() {
     $('body').toggleClass('no-timer', !power_user.timer_enabled);
     $('#messageTimerEnabled').prop('checked', power_user.timer_enabled);
@@ -472,6 +656,11 @@ function switchIcons() {
 function switchTokenCount() {
     $('body').toggleClass('no-tokenCount', !power_user.message_token_count_enabled);
     $('#messageTokensEnabled').prop('checked', power_user.message_token_count_enabled);
+}
+
+function switchMessageCost() {
+    $('body').toggleClass('no-messageCost', !power_user.message_cost_enabled);
+    $('#messageCostEnabled').prop('checked', power_user.message_cost_enabled);
 }
 
 function switchMesIDDisplay() {
@@ -495,6 +684,9 @@ function switchReducedMotion() {
     const overrideDuration = power_user.reduced_motion ? 0 : ANIMATION_DURATION_DEFAULT;
     setAnimationDuration(overrideDuration);
     $('#reduced_motion').prop('checked', power_user.reduced_motion);
+    $('#reduced_motion').closest('label').attr('title',
+        t`Disable animations and transitions`,
+    );
     $('body').toggleClass('reduced-motion', power_user.reduced_motion);
 }
 
@@ -508,10 +700,227 @@ function switchSwipeNumAllMessages() {
     $('body').toggleClass('swipeAllMessages', !!power_user.show_swipe_num_all_messages);
 }
 
+function switchLlamacppJSpaceAnalyzer() {
+    const enabled = !!power_user.llamacpp_jspace_analyzer;
+    $('body').toggleClass('llamacpp-jspace-analyzer-enabled', enabled);
+    $('#llamacpp_jspace_analyzer').prop('checked', enabled);
+}
+
+function isLayoutPlusPlusMobileViewport() {
+    return window.matchMedia(`(max-width: ${LAYOUT_PLUS_PLUS_MOBILE_BREAKPOINT}px)`).matches;
+}
+
+function getLayoutPlusPlusViewportKey() {
+    return isLayoutPlusPlusMobileViewport() ? 'mobile' : 'desktop';
+}
+
+function normalizeLayoutPlusPlusModes(modes, legacyValue = undefined) {
+    const normalized = { ...DEFAULT_LAYOUT_PLUS_PLUS_MODES };
+    const hasModes = modes && typeof modes === 'object' && !Array.isArray(modes);
+
+    if (hasModes) {
+        if (typeof modes.desktop === 'boolean') normalized.desktop = modes.desktop;
+        if (typeof modes.mobile === 'boolean') normalized.mobile = modes.mobile;
+        return normalized;
+    }
+
+    if (typeof legacyValue === 'boolean') {
+        return { desktop: legacyValue, mobile: legacyValue };
+    }
+
+    return normalized;
+}
+
+function syncLayoutPlusPlusForViewport() {
+    power_user.layout_plus_plus_modes = normalizeLayoutPlusPlusModes(power_user.layout_plus_plus_modes, power_user.layout_plus_plus);
+    power_user.layout_plus_plus = !!power_user.layout_plus_plus_modes[getLayoutPlusPlusViewportKey()];
+    return power_user.layout_plus_plus;
+}
+
+function setLayoutPlusPlusForViewport(enabled) {
+    power_user.layout_plus_plus_modes = normalizeLayoutPlusPlusModes(power_user.layout_plus_plus_modes, power_user.layout_plus_plus);
+    power_user.layout_plus_plus_modes[getLayoutPlusPlusViewportKey()] = !!enabled;
+    power_user.layout_plus_plus = !!enabled;
+}
+
+let layoutPlusPlusCssTextPromise = null;
+
+async function getLayoutPlusPlusCssText() {
+    layoutPlusPlusCssTextPromise ??= fetch('css/layout-plus-plus.css')
+        .then(response => {
+            if (!response.ok) {
+                throw new Error(`Failed to load Layout++ CSS: ${response.status}`);
+            }
+            return response.text();
+        })
+        .catch(error => {
+            layoutPlusPlusCssTextPromise = null;
+            throw error;
+        });
+
+    return await layoutPlusPlusCssTextPromise;
+}
+
+async function applyLayoutPlusPlusStyles(enabled) {
+    const styleId = 'layout-plus-plus-runtime';
+    const staticLink = /** @type {HTMLLinkElement|null} */ (document.querySelector('link[rel="stylesheet"][href$="layout-plus-plus.css"]'));
+    if (staticLink) {
+        staticLink.disabled = true;
+    }
+
+    if (!enabled) {
+        document.getElementById(styleId)?.remove();
+        return;
+    }
+
+    const cssText = await getLayoutPlusPlusCssText();
+
+    let style = document.getElementById(styleId);
+    if (!style) {
+        style = document.createElement('style');
+        style.id = styleId;
+    }
+
+    if (style.textContent !== cssText) {
+        style.textContent = cssText;
+    }
+    document.head.appendChild(style);
+}
+
+const LAYOUT_PLUS_PLUS_OBSERVED_TARGETS = [
+    { id: 'right-nav-panel', attributes: ['class', 'data-menu-type'] },
+    { id: 'left-nav-panel', attributes: ['class'] },
+    { id: 'floatingPrompt', attributes: ['class', 'style'] },
+    { id: 'cfgConfig', attributes: ['class', 'style'] },
+    { id: 'logprobsViewer', attributes: ['class', 'style'] },
+    { id: 'expression-image', attributes: ['src'] },
+    { id: 'stcdx--codex', attributes: ['class'] },
+];
+const LAYOUT_PLUS_PLUS_BODY_CLASSES = [
+    'lpp-codex-active',
+    'lpp-codex-root-active',
+    'lpp-char-panel-open',
+    'lpp-char-panel-grid',
+    'lpp-char-panel-closed',
+    'lpp-settings-panel-open',
+    'lpp-settings-panel-closed',
+    'lpp-expression-active',
+    'lpp-zoomed-avatar',
+    'lpp-authors-note-open',
+    'lpp-cfg-open',
+    'lpp-logprobs-open',
+];
+let layoutPlusPlusObservedElements = new WeakSet();
+let layoutPlusPlusAttrObserver = null;
+let layoutPlusPlusChildObserver = null;
+
+function isLayoutPlusPlusDrawerOpen(el) {
+    return Boolean(el?.classList.contains('openDrawer') && !el.classList.contains('left-tab-closing'));
+}
+
+function isLayoutPlusPlusDrawerClosed(el) {
+    return Boolean(el && (el.classList.contains('closedDrawer') || el.classList.contains('left-tab-closing')));
+}
+
+function isLayoutPlusPlusFloatingOpen(el) {
+    return Boolean(el && el.style.display === 'flex' && el.style.opacity === '1' && !el.classList.contains('maximized'));
+}
+
+export function syncLayoutPlusPlusBodyClasses() {
+    const body = document.body;
+    if (!body) {
+        return;
+    }
+
+    const rightPanel = document.getElementById('right-nav-panel');
+    const rightOpen = isLayoutPlusPlusDrawerOpen(rightPanel);
+    const leftPanel = document.getElementById('left-nav-panel');
+
+    const codex = document.getElementById('stcdx--codex');
+    const codexActive = Boolean(codex?.classList.contains('stcdx--active'));
+    const codexRootActive = Boolean(codexActive && codex.classList.contains('stcdx--root') && codex.classList.contains('stcdx--codex'));
+
+    const exprImg = document.getElementById('expression-image');
+
+    body.classList.toggle('lpp-codex-active', codexActive);
+    body.classList.toggle('lpp-codex-root-active', codexRootActive);
+    body.classList.toggle('lpp-char-panel-open', rightOpen);
+    body.classList.toggle('lpp-char-panel-grid', rightOpen && rightPanel?.dataset.menuType === 'characters');
+    body.classList.toggle('lpp-char-panel-closed', isLayoutPlusPlusDrawerClosed(rightPanel));
+    body.classList.toggle('lpp-settings-panel-open', isLayoutPlusPlusDrawerOpen(leftPanel));
+    body.classList.toggle('lpp-settings-panel-closed', isLayoutPlusPlusDrawerClosed(leftPanel));
+    body.classList.toggle('lpp-expression-active', Boolean(exprImg?.getAttribute('src')));
+    body.classList.toggle('lpp-zoomed-avatar', Boolean(document.querySelector('body > .zoomed_avatar.draggable')));
+    body.classList.toggle('lpp-authors-note-open', isLayoutPlusPlusFloatingOpen(document.getElementById('floatingPrompt')));
+    body.classList.toggle('lpp-cfg-open', isLayoutPlusPlusFloatingOpen(document.getElementById('cfgConfig')));
+    body.classList.toggle('lpp-logprobs-open', isLayoutPlusPlusFloatingOpen(document.getElementById('logprobsViewer')));
+}
+
+function attachLayoutPlusPlusElementObservers() {
+    if (!layoutPlusPlusAttrObserver) {
+        return;
+    }
+    for (const { id, attributes } of LAYOUT_PLUS_PLUS_OBSERVED_TARGETS) {
+        const el = document.getElementById(id);
+        if (el && !layoutPlusPlusObservedElements.has(el)) {
+            layoutPlusPlusObservedElements.add(el);
+            layoutPlusPlusAttrObserver.observe(el, {
+                attributes: true,
+                attributeFilter: attributes,
+            });
+        }
+    }
+    const exprHolder = document.getElementById('expression-holder');
+    if (exprHolder && layoutPlusPlusChildObserver && !layoutPlusPlusObservedElements.has(exprHolder)) {
+        layoutPlusPlusObservedElements.add(exprHolder);
+        layoutPlusPlusChildObserver.observe(exprHolder, { childList: true, subtree: true });
+    }
+}
+
+function ensureLayoutPlusPlusObservers() {
+    if (!layoutPlusPlusAttrObserver) {
+        layoutPlusPlusAttrObserver = new MutationObserver(syncLayoutPlusPlusBodyClasses);
+    }
+    if (!layoutPlusPlusChildObserver && document.body) {
+        layoutPlusPlusChildObserver = new MutationObserver(() => {
+            attachLayoutPlusPlusElementObservers();
+            syncLayoutPlusPlusBodyClasses();
+        });
+        layoutPlusPlusChildObserver.observe(document.body, { childList: true });
+    }
+    attachLayoutPlusPlusElementObservers();
+}
+
+function disconnectLayoutPlusPlusObservers() {
+    layoutPlusPlusAttrObserver?.disconnect();
+    layoutPlusPlusAttrObserver = null;
+    layoutPlusPlusChildObserver?.disconnect();
+    layoutPlusPlusChildObserver = null;
+    layoutPlusPlusObservedElements = new WeakSet();
+    document.body?.classList.remove(...LAYOUT_PLUS_PLUS_BODY_CLASSES);
+}
+
+function switchLayoutPlusPlus() {
+    const enabled = syncLayoutPlusPlusForViewport();
+    const mobileViewport = isLayoutPlusPlusMobileViewport();
+    $('body')
+        .toggleClass('layout-plus-plus', enabled)
+        .toggleClass('layout-plus-plus-mobile', enabled && mobileViewport)
+        .toggleClass('layout-plus-plus-desktop', enabled && !mobileViewport);
+    $('#layout_plus_plus').prop('checked', enabled);
+    if (enabled) {
+        ensureLayoutPlusPlusObservers();
+        syncLayoutPlusPlusBodyClasses();
+    } else {
+        disconnectLayoutPlusPlusObservers();
+    }
+    applyLayoutPlusPlusPanelWidths();
+    void applyLayoutPlusPlusStyles(enabled).catch(error => console.warn('Failed to apply Layout++ styles:', error));
+}
+
 var originalSliderValues = [];
 
 async function switchLabMode({ noReset = false } = {}) {
-
     /*     if (power_user.enableZenSliders && power_user.enableLabMode) {
             toastr.warning("Can't start Lab Mode while Zen Sliders are active")
             return
@@ -546,8 +955,6 @@ async function switchLabMode({ noReset = false } = {}) {
         $('#amount_gen').attr('min', '1')
             .attr('max', '99999')
             .attr('step', '1');
-
-
     } else if (!noReset) {
         //re apply the original sliders values to each input
         originalSliderValues.forEach(function (slider) {
@@ -603,7 +1010,6 @@ async function switchZenSliders() {
         });
         $('div[id$="_zenslider"]').remove();
     }
-
 }
 async function CreateZenSliders(elmnt) {
     var originalSlider = elmnt;
@@ -789,9 +1195,8 @@ async function CreateZenSliders(elmnt) {
                 handle.text(handleText)
                     .css('margin-left', `${leftMargin}px`);
                 //console.log(`${newSlider.attr('id')} initial value:${handleText}, stepNum:${stepNumber}, numSteps:${numSteps}, left-margin:${leftMargin}`)
-            }
-            //handling creation of rep_pen_range for ooba
-            else if (newSlider.attr('id') == 'rep_pen_range_textgenerationwebui_zenslider') {
+            } else if (newSlider.attr('id') == 'rep_pen_range_textgenerationwebui_zenslider') {
+                //handling creation of rep_pen_range for ooba
                 if ($('#rep_pen_range_textgenerationwebui_zensliders').length !== 0) {
                     $('#rep_pen_range_textgenerationwebui_zensliders').remove();
                 }
@@ -800,22 +1205,19 @@ async function CreateZenSliders(elmnt) {
                 leftMargin = ((stepNumber) / numSteps) * 50 * -1;
                 if (sliderValue === offVal) {
                     handleText = 'Off';
-                    handle.css('color', 'rgba(128,128,128,0.5');
-                }
-                else if (sliderValue === allVal) { handleText = 'All'; }
-                else { handle.css('color', ''); }
+                    handle.css('color', 'rgba(128,128,128,0.5)');
+                } else if (sliderValue === allVal) { handleText = 'All'; } else { handle.css('color', ''); }
                 handle.text(handleText)
                     .css('margin-left', `${leftMargin}px`);
                 //console.log(sliderValue, handleText, offVal, allVal)
                 //console.log(`${newSlider.attr('id')} sliderValue = ${sliderValue}, handleText:${handleText}, stepNum:${stepNumber}, numSteps:${numSteps}, left-margin:${leftMargin}`)
                 originalSlider.val(steps[sliderValue]);
-            }
-            //create all other sliders
-            else {
+            } else {
+                //create all other sliders
                 var numVal = Number(sliderValue).toFixed(decimals);
                 offVal = Number(offVal).toFixed(decimals);
                 if (numVal === offVal) {
-                    handle.text('Off').css('color', 'rgba(128,128,128,0.5');
+                    handle.text('Off').css('color', 'rgba(128,128,128,0.5)');
                 } else {
                     handle.text(numVal).css('color', '');
                 }
@@ -854,13 +1256,13 @@ async function CreateZenSliders(elmnt) {
                     })
                     //trigger slider changes when user clicks away
                     .on('mouseup blur', function () {
-                        let manualInput = parseFloat(handle.text()).toFixed(decimals);
+                        let manualInput = parseFloat(parseFloat(handle.text()).toFixed(decimals));
                         if (isManualInput) {
                             //disallow manual inputs outside acceptable range
                             if (manualInput >= sliderMin && manualInput <= sliderMax) {
                                 //if value is ok, assign to slider and update handle text and position
                                 newSlider.val(manualInput);
-                                handleSlideEvent.call(newSlider, null, { value: parseFloat(manualInput) }, 'manual');
+                                handleSlideEvent.call(newSlider, null, { value: manualInput }, 'manual');
                                 valueBeforeManualInput = manualInput;
                             } else {
                                 //if value not ok, warn and reset to last known valid value
@@ -882,13 +1284,13 @@ async function CreateZenSliders(elmnt) {
 
     function handleSlideEvent(event, ui, type) {
         var handle = $(this).find('.ui-slider-handle');
-        var numVal = Number(ui.value).toFixed(decimals);
-        offVal = Number(offVal).toFixed(decimals);
-        allVal = Number(allVal).toFixed(decimals);
+        var numVal = parseFloat(Number(ui.value).toFixed(decimals));
+        offVal = parseFloat(Number(offVal).toFixed(decimals));
+        allVal = parseFloat(Number(allVal).toFixed(decimals));
         console.log(numVal, sliderMin, sliderMax, numVal > sliderMax, numVal < sliderMin);
         if (numVal > sliderMax) { numVal = sliderMax; }
         if (numVal < sliderMin) { numVal = sliderMin; }
-        var stepNumber = ((ui.value - sliderMin) / stepScale).toFixed(0);
+        var stepNumber = parseFloat(((ui.value - sliderMin) / stepScale).toFixed(0));
         var handleText = (ui.value);
         var leftMargin = (stepNumber / numSteps) * 50 * -1;
         var perStepPercent = 1 / numSteps; //how far in % each step should be on the slider
@@ -907,29 +1309,28 @@ async function CreateZenSliders(elmnt) {
                 width: ${newSlider.width()}
                 percent of max: ${percentOfMax}
                 left: ${leftPos}`) */
-        //special handling for response length slider, pulls text aliases for step values from an array
         if (newSlider.attr('id') == 'amount_gen_zenslider') {
+            //special handling for response length slider, pulls text aliases for step values from an array
             handleText = steps[stepNumber];
             handle.text(handleText);
             newSlider.val(stepNumber);
             numVal = steps[stepNumber];
-        }
-        //special handling for TextCompletion rep pen range slider, pulls text aliases for step values from an array
-        else if (newSlider.attr('id') == 'rep_pen_range_textgenerationwebui_zenslider') {
+        } else if (newSlider.attr('id') == 'rep_pen_range_textgenerationwebui_zenslider') {
+            //special handling for TextCompletion rep pen range slider, pulls text aliases for step values from an array
             handleText = steps[stepNumber];
             handle.text(handleText);
             newSlider.val(stepNumber);
-            if (numVal === offVal) { handle.text('Off').css('color', 'rgba(128,128,128,0.5'); }
-            else if (numVal === allVal) { handle.text('All'); }
-            else { handle.css('color', ''); }
+            if (numVal === offVal) { handle.text('Off').css('color', 'rgba(128,128,128,0.5)'); } else if (numVal === allVal) { handle.text('All'); } else { handle.css('color', ''); }
             numVal = steps[stepNumber];
-        }
-        //everything else uses the flat slider value
-        //also note: the above sliders are not custom inputtable due to the array aliasing
-        else {
+        } else {
+            //everything else uses the flat slider value
+            //also note: the above sliders are not custom inputtable due to the array aliasing
             //show 'off' if disabled value is set
-            if (numVal === offVal) { handle.text('Off').css('color', 'rgba(128,128,128,0.5'); }
-            else { handle.text(ui.value.toFixed(decimals)).css('color', ''); }
+            if (numVal === offVal) {
+                handle.text('Off').css('color', 'rgba(128,128,128,0.5)');
+            } else {
+                handle.text(ui.value.toFixed(decimals)).css('color', '');
+            }
             newSlider.val(handleText);
         }
         //for manually typed-in values we must adjust left position because JQUI doesn't do it for us
@@ -969,23 +1370,21 @@ function switchSpoilerMode() {
         $('#descriptionWrapper').hide();
         $('#firstMessageWrapper').hide();
         $('#spoiler_free_desc').addClass('flex1');
-        $('#creator_notes_spoiler').show();
-    }
-    else {
+        $('#creators_note_desc_hidden').show();
+    } else {
         $('#descriptionWrapper').show();
         $('#firstMessageWrapper').show();
         $('#spoiler_free_desc').removeClass('flex1');
-        $('#creator_notes_spoiler').hide();
+        $('#creators_note_desc_hidden').hide();
     }
 }
 
 function peekSpoilerMode() {
     $('#descriptionWrapper').toggle();
     $('#firstMessageWrapper').toggle();
-    $('#creator_notes_spoiler').toggle();
     $('#spoiler_free_desc').toggleClass('flex1');
+    $('#creators_note_desc_hidden').toggle();
 }
-
 
 function switchMovingUI() {
     $('.drawer-content.maximized').each(function () {
@@ -1027,10 +1426,9 @@ function applyAvatarStyle() {
 }
 
 function applyChatDisplay() {
-
-    if (!power_user.chat_display === (null || undefined)) {
+    if ([null, undefined].includes(power_user.chat_display)) {
         console.debug('applyChatDisplay: saw no chat display type defined');
-        return;
+        power_user.chat_display = chat_styles.DEFAULT;
     }
     console.debug(`poweruser.chat_display ${power_user.chat_display}`);
     $('#chat_display').val(power_user.chat_display).prop('selected', true);
@@ -1065,7 +1463,8 @@ function applyToastrPosition() {
 
     toastr.options.positionClass = power_user.toastr_position;
     fixToastrForDialogs();
-    $('#toastr_position').val(power_user.toastr_position).prop('selected', true);
+    $('#toastr_position').val(power_user.toastr_position);
+    $(`#toastr_position option[value="${power_user.toastr_position}"]`).prop('selected', true);
 }
 
 function applyChatWidth(type) {
@@ -1088,46 +1487,40 @@ function applyChatWidth(type) {
     $('#chat_width_slider_counter').val(power_user.chat_width);
 }
 
+const THEME_COLOR_VARS = {
+    main: ['--SmartThemeBodyColor', 'main_text_color'],
+    italics: ['--SmartThemeEmColor', 'italics_text_color'],
+    underline: ['--SmartThemeUnderlineColor', 'underline_text_color'],
+    quote: ['--SmartThemeQuoteColor', 'quote_text_color'],
+    blurTint: ['--SmartThemeBlurTintColor', 'blur_tint_color'],
+    chatTint: ['--SmartThemeChatTintColor', 'chat_tint_color'],
+    userMesBlurTint: ['--SmartThemeUserMesBlurTintColor', 'user_mes_blur_tint_color'],
+    botMesBlurTint: ['--SmartThemeBotMesBlurTintColor', 'bot_mes_blur_tint_color'],
+    shadow: ['--SmartThemeShadowColor', 'shadow_color'],
+    border: ['--SmartThemeBorderColor', 'border_color'],
+};
+
 function applyThemeColor(type) {
-    if (type === 'main') {
-        document.documentElement.style.setProperty('--SmartThemeBodyColor', power_user.main_text_color);
-        const color = power_user.main_text_color.split('(')[1].split(')')[0].split(',');
-        document.documentElement.style.setProperty('--SmartThemeCheckboxBgColorR', color[0]);
-        document.documentElement.style.setProperty('--SmartThemeCheckboxBgColorG', color[1]);
-        document.documentElement.style.setProperty('--SmartThemeCheckboxBgColorB', color[2]);
-        document.documentElement.style.setProperty('--SmartThemeCheckboxBgColorA', color[3]);
+    if (!type) {
+        for (const key of Object.keys(THEME_COLOR_VARS)) applyThemeColor(key);
+        return;
     }
-    if (type === 'italics') {
-        document.documentElement.style.setProperty('--SmartThemeEmColor', power_user.italics_text_color);
-    }
-    if (type === 'underline') {
-        document.documentElement.style.setProperty('--SmartThemeUnderlineColor', power_user.underline_text_color);
-    }
-    if (type === 'quote') {
-        document.documentElement.style.setProperty('--SmartThemeQuoteColor', power_user.quote_text_color);
-    }
-    /*     if (type === 'fastUIBG') {
-            document.documentElement.style.setProperty('--SmartThemeFastUIBGColor', power_user.fastui_bg_color);
-        } */
-    if (type === 'blurTint') {
-        let metaThemeColor = document.querySelector('meta[name=theme-color]');
-        document.documentElement.style.setProperty('--SmartThemeBlurTintColor', power_user.blur_tint_color);
-        metaThemeColor.setAttribute('content', power_user.blur_tint_color);
-    }
-    if (type === 'chatTint') {
-        document.documentElement.style.setProperty('--SmartThemeChatTintColor', power_user.chat_tint_color);
-    }
-    if (type === 'userMesBlurTint') {
-        document.documentElement.style.setProperty('--SmartThemeUserMesBlurTintColor', power_user.user_mes_blur_tint_color);
-    }
-    if (type === 'botMesBlurTint') {
-        document.documentElement.style.setProperty('--SmartThemeBotMesBlurTintColor', power_user.bot_mes_blur_tint_color);
-    }
-    if (type === 'shadow') {
-        document.documentElement.style.setProperty('--SmartThemeShadowColor', power_user.shadow_color);
-    }
-    if (type === 'border') {
-        document.documentElement.style.setProperty('--SmartThemeBorderColor', power_user.border_color);
+
+    const entry = THEME_COLOR_VARS[type];
+    if (!entry) return;
+
+    const { style } = document.documentElement;
+    const value = power_user[entry[1]];
+    style.setProperty(entry[0], value);
+
+    if (type === 'main' && value?.includes('(')) {
+        const [r, g, b, a] = value.slice(value.indexOf('(') + 1, value.indexOf(')')).split(',');
+        style.setProperty('--SmartThemeCheckboxBgColorR', r);
+        style.setProperty('--SmartThemeCheckboxBgColorG', g);
+        style.setProperty('--SmartThemeCheckboxBgColorB', b);
+        style.setProperty('--SmartThemeCheckboxBgColorA', a);
+    } else if (type === 'blurTint') {
+        document.querySelector('meta[name=theme-color]')?.setAttribute('content', value);
     }
 }
 
@@ -1142,6 +1535,11 @@ function applyCustomCSS() {
         document.head.appendChild(style);
     }
     style.innerHTML = power_user.custom_css;
+
+    const layoutPlusPlusStyle = document.getElementById('layout-plus-plus-runtime');
+    if (layoutPlusPlusStyle) {
+        document.head.appendChild(layoutPlusPlusStyle);
+    }
 }
 
 function applyBlurStrength() {
@@ -1154,7 +1552,6 @@ function applyShadowWidth() {
     document.documentElement.style.setProperty('--shadowWidth', String(power_user.shadow_width));
     $('#shadow_width_counter').val(power_user.shadow_width);
     $('#shadow_width').val(power_user.shadow_width);
-
 }
 
 function applyFontScale(type) {
@@ -1170,6 +1567,46 @@ function applyFontScale(type) {
 
     $('#font_scale_counter').val(power_user.font_scale);
     $('#font_scale').val(power_user.font_scale);
+}
+
+/**
+ * Checks if the chat needs to be reloaded to apply media display settings.
+ * @returns {boolean} True if the chat needs reload to apply media display settings
+ */
+function isMediaDisplayReloadNeeded() {
+    // A user is not currently in a chat.
+    const chatId = getCurrentChatId();
+    if (!chatId) {
+        return false;
+    }
+
+    const firstDisplayedIndex = getFirstDisplayedMessageId();
+    const hasUnprocessedMediaMessages = chat.some((message, index) => {
+        // Skip messages that are not currently displayed
+        if (index < firstDisplayedIndex) {
+            return false;
+        }
+        const hasMediaAttachments = Array.isArray(message?.extra?.media) && message.extra.media.length > 0;
+        const lacksMediaDisplay = !message?.extra?.media_display;
+        return hasMediaAttachments && lacksMediaDisplay;
+    });
+
+    return hasUnprocessedMediaMessages;
+}
+
+/**
+ * Shows a toast notification prompting the user to reload the chat if media display settings have changed
+ * and there are messages with media attachments that haven't been processed with the new display format.
+ */
+function showMediaDisplayReloadPrompt() {
+    if (!isMediaDisplayReloadNeeded()) {
+        return;
+    }
+    toastr.info(
+        t`Reload the chat to apply the changes. Click here to reload.`,
+        t`Media Style changed`,
+        { onclick: () => void reloadCurrentChat() },
+    );
 }
 
 function applyTheme(name) {
@@ -1285,6 +1722,12 @@ function applyTheme(name) {
             },
         },
         {
+            key: 'message_cost_enabled',
+            action: () => {
+                switchMessageCost();
+            },
+        },
+        {
             key: 'mesIDDisplay_enabled',
             action: () => {
                 switchMesIDDisplay();
@@ -1361,14 +1804,41 @@ function applyTheme(name) {
                 $('#click_to_edit').prop('checked', power_user.click_to_edit);
             },
         },
+        {
+            key: 'layout_plus_plus',
+            action: (oldValue, newValue) => {
+                if (theme.layout_plus_plus_modes === undefined) {
+                    setLayoutPlusPlusForViewport(!!newValue);
+                }
+                switchLayoutPlusPlus();
+            },
+        },
+        {
+            key: 'layout_plus_plus_modes',
+            action: () => {
+                power_user.layout_plus_plus_modes = normalizeLayoutPlusPlusModes(power_user.layout_plus_plus_modes, power_user.layout_plus_plus);
+                switchLayoutPlusPlus();
+            },
+        },
+        {
+            key: 'media_display',
+            action: (oldValue, newValue) => {
+                $('#media_display').val(power_user.media_display);
+                if (oldValue !== newValue) {
+                    showMediaDisplayReloadPrompt();
+                }
+            },
+        },
     ];
 
     for (const { key, selector, type, action } of themeProperties) {
         if (theme[key] !== undefined) {
-            power_user[key] = theme[key];
-            if (selector) $(selector).attr('color', power_user[key]);
+            const oldValue = power_user[key];
+            const newValue = theme[key];
+            power_user[key] = newValue;
+            if (selector) $(selector).attr('color', newValue);
             if (type) applyThemeColor(type);
-            if (action) action();
+            if (action) action(oldValue, newValue);
         } else {
             console.debug(`Empty theme key: ${key}`);
         }
@@ -1409,8 +1879,9 @@ async function showDebugMenu() {
     callGenericPopup(template, POPUP_TYPE.TEXT, '', { wide: true, large: true, allowVerticalScrolling: true });
 }
 
-function applyPowerUserSettings() {
+export function applyPowerUserSettings() {
     switchUiMode();
+    switchChatWorkspaceTabs();
     applyFontScale('forced');
     applyThemeColor();
     applyChatWidth('forced');
@@ -1419,6 +1890,7 @@ function applyPowerUserSettings() {
     applyShadowWidth();
     applyCustomCSS();
     switchMovingUI();
+    switchLlamacppJSpaceAnalyzer();
     applyNoShadows();
     switchHotswap();
     switchTimer();
@@ -1429,6 +1901,7 @@ function applyPowerUserSettings() {
     switchTokenCount();
     switchMessageActions();
     switchSwipeNumAllMessages();
+    switchLayoutPlusPlus();
 }
 
 export function applyStylePins() {
@@ -1488,7 +1961,7 @@ function getExampleMessagesBehavior() {
 }
 
 //MARK: loadPowerUser
-async function loadPowerUserSettings(settings, data) {
+export async function loadPowerUserSettings(settings, data) {
     const defaultStscript = JSON.parse(JSON.stringify(power_user.stscript));
     // Load from settings.json
     if (settings.power_user !== undefined) {
@@ -1496,8 +1969,45 @@ async function loadPowerUserSettings(settings, data) {
         if (settings.power_user.click_to_edit === undefined && settings.power_user.chat_display === chat_styles.DOCUMENT) {
             settings.power_user.click_to_edit = true;
         }
+        if (Object.hasOwn(settings.power_user, 'auto_sort_tags') && !Object.hasOwn(settings.power_user, 'tag_sort_mode')) {
+            settings.power_user.tag_sort_mode = settings.power_user.auto_sort_tags ? tag_sort_mode.ALPHABETICAL : tag_sort_mode.MANUAL;
+            delete settings.power_user.auto_sort_tags;
+        }
         Object.assign(power_user, settings.power_user);
     }
+
+    // Field-wise merge so a settings snapshot saved by an older version does not
+    // shadow defaults that were added to reasoning_rewrite since.
+    power_user.reasoning_rewrite = { ...defaultReasoningRewrite, ...power_user.reasoning_rewrite };
+    power_user.narrative_seed = { ...DEFAULT_NARRATIVE_SEED_SETTINGS, ...power_user.narrative_seed };
+
+    power_user.layout_plus_plus_modes = normalizeLayoutPlusPlusModes(power_user.layout_plus_plus_modes, power_user.layout_plus_plus);
+    power_user.layout_plus_plus_panel_widths = normalizeLayoutPlusPlusPanelWidths(power_user.layout_plus_plus_panel_widths);
+    syncLayoutPlusPlusForViewport();
+
+    power_user.tool_click_to_execute = power_user.tool_click_to_execute !== undefined
+        ? !!power_user.tool_click_to_execute
+        : true;
+    power_user.sd_tool_url = typeof power_user.sd_tool_url === 'string'
+        ? power_user.sd_tool_url
+        : '';
+    power_user.tool_bypass_mcp_mutable_warning = power_user.tool_bypass_mcp_mutable_warning !== undefined
+        ? !!power_user.tool_bypass_mcp_mutable_warning
+        : true;
+    power_user.tool_auto_continue = power_user.tool_auto_continue !== undefined
+        ? !!power_user.tool_auto_continue
+        : true;
+    power_user.tool_output_truncation_limit = Number.isFinite(Number(power_user.tool_output_truncation_limit))
+        ? Math.min(Math.max(Number(power_user.tool_output_truncation_limit), 0), 65536)
+        : 4092;
+    power_user.tool_max_stop_sequences = Number.isFinite(Number(power_user.tool_max_stop_sequences))
+        ? Math.min(Math.max(Math.trunc(Number(power_user.tool_max_stop_sequences)), 0), 64)
+        : 0;
+    power_user.llamacpp_jspace_analyzer = !!power_user.llamacpp_jspace_analyzer;
+    power_user.left_tab_animation_speed = ['fast', 'medium', 'slow', 'instant'].includes(power_user.left_tab_animation_speed)
+        ? power_user.left_tab_animation_speed
+        : 'medium';
+    power_user.chat_workspace_tabs_enabled = power_user.chat_workspace_tabs_enabled !== false;
 
     if (power_user.stscript === undefined) {
         power_user.stscript = defaultStscript;
@@ -1505,6 +2015,9 @@ async function loadPowerUserSettings(settings, data) {
         if (power_user.stscript.autocomplete === undefined) {
             power_user.stscript.autocomplete = defaultStscript.autocomplete;
         } else {
+            if (power_user.stscript.autocomplete.state === undefined) {
+                power_user.stscript.autocomplete.state = defaultStscript.autocomplete.state;
+            }
             if (power_user.stscript.autocomplete.width === undefined) {
                 power_user.stscript.autocomplete.width = defaultStscript.autocomplete.width;
             }
@@ -1516,6 +2029,9 @@ async function loadPowerUserSettings(settings, data) {
             }
             if (power_user.stscript.autocomplete.select === undefined) {
                 power_user.stscript.autocomplete.select = defaultStscript.autocomplete.select;
+            }
+            if (power_user.stscript.autocomplete.showInAllMacroFields === undefined) {
+                power_user.stscript.autocomplete.showInAllMacroFields = defaultStscript.autocomplete.showInAllMacroFields;
             }
         }
         if (power_user.stscript.parser === undefined) {
@@ -1541,17 +2057,19 @@ async function loadPowerUserSettings(settings, data) {
         context_presets = data.context;
     }
 
-    if (power_user.chat_display === '') {
+    if (typeof power_user.chat_display !== 'number') {
         power_user.chat_display = chat_styles.DEFAULT;
     }
 
-    if (power_user.waifuMode === '') {
+    if (typeof power_user.waifuMode !== 'boolean') {
         power_user.waifuMode = false;
     }
 
-    if (power_user.chat_width === '') {
+    if (typeof power_user.chat_width !== 'number') {
         power_user.chat_width = 50;
     }
+
+    power_user.chat_inline_image_max_dimension = normalizeChatInlineImageMaxDimension(power_user.chat_inline_image_max_dimension);
 
     if (power_user.tokenizer === tokenizers.LEGACY) {
         power_user.tokenizer = tokenizers.GPT2;
@@ -1562,6 +2080,14 @@ async function loadPowerUserSettings(settings, data) {
         power_user.tag_import_setting = power_user.import_card_tags ? tag_import_setting.ASK : tag_import_setting.NONE;
         delete power_user.import_card_tags;
     }
+
+    if (power_user?.instruct?.derived === true) {
+        power_user.instruct_derived = true;
+        delete power_user.instruct.derived;
+    }
+
+    // Reset the saved chat template hash
+    power_user.chat_template_hash = '';
 
     $('#single_line').prop('checked', power_user.single_line);
     $('#relaxed_api_urls').prop('checked', power_user.relaxed_api_urls);
@@ -1586,8 +2112,10 @@ async function loadPowerUserSettings(settings, data) {
     $('#persona_allow_multi_connections').prop('checked', power_user.persona_allow_multi_connections);
     $('#persona_auto_lock').prop('checked', power_user.persona_auto_lock);
     $('#encode_tags').prop('checked', power_user.encode_tags);
+    $('#experimental_macro_engine').prop('checked', power_user.experimental_macro_engine);
     $('#example_messages_behavior').val(getExampleMessagesBehavior());
     $(`#example_messages_behavior option[value="${getExampleMessagesBehavior()}"]`).prop('selected', true);
+    $('#instruct_derived').parent().find('i').toggleClass('toggleEnabled', !!power_user.instruct_derived);
     $('#context_derived').parent().find('i').toggleClass('toggleEnabled', !!power_user.context_derived);
     $('#context_size_derived').prop('checked', !!power_user.context_size_derived);
 
@@ -1598,8 +2126,8 @@ async function loadPowerUserSettings(settings, data) {
     $('#auto_scroll_chat_to_bottom').prop('checked', power_user.auto_scroll_chat_to_bottom);
     $('#bogus_folders').prop('checked', power_user.bogus_folders);
     $('#zoomed_avatar_magnification').prop('checked', power_user.zoomed_avatar_magnification);
-    $(`#tokenizer option[value="${power_user.tokenizer}"]`).attr('selected', true);
-    $(`#send_on_enter option[value=${power_user.send_on_enter}]`).attr('selected', true);
+    $(`#tokenizer option[value="${power_user.tokenizer}"]`).prop('selected', true);
+    $(`#send_on_enter option[value=${power_user.send_on_enter}]`).prop('selected', true);
     $('#confirm_message_delete').prop('checked', power_user.confirm_message_delete !== undefined ? !!power_user.confirm_message_delete : true);
     $('#spoiler_free_mode').prop('checked', power_user.spoiler_free_mode);
     $('#collapse-newlines-checkbox').prop('checked', power_user.collapse_newlines);
@@ -1628,6 +2156,7 @@ async function loadPowerUserSettings(settings, data) {
     $('#messageTimerEnabled').prop('checked', power_user.timer_enabled);
     $('#messageTimestampsEnabled').prop('checked', power_user.timestamps_enabled);
     $('#messageModelIconEnabled').prop('checked', power_user.timestamp_model_icon);
+    $('#messageCostEnabled').prop('checked', power_user.message_cost_enabled);
     $('#mesIDDisplayEnabled').prop('checked', power_user.mesIDDisplay_enabled);
     $('#hideChatAvatarsEnabled').prop('checked', power_user.hideChatAvatars_enabled);
     $('#prefer_character_prompt').prop('checked', power_user.prefer_character_prompt);
@@ -1635,14 +2164,16 @@ async function loadPowerUserSettings(settings, data) {
     $('#enableZenSliders').prop('checked', power_user.enableZenSliders).trigger('input');
     $('#enableLabMode').prop('checked', power_user.enableLabMode).trigger('input', { fromInit: true });
     $(`input[name="avatar_style"][value="${power_user.avatar_style}"]`).prop('checked', true);
-    $(`#chat_display option[value=${power_user.chat_display}]`).attr('selected', true).trigger('change');
-    $(`#toastr_position option[value=${power_user.toastr_position}]`).attr('selected', true).trigger('change');
+    $(`#chat_display option[value=${power_user.chat_display}]`).prop('selected', true).trigger('change');
+    $(`#toastr_position option[value=${power_user.toastr_position}]`).prop('selected', true).trigger('change');
     $('#chat_width_slider').val(power_user.chat_width);
     $('#token_padding').val(power_user.token_padding);
     $('#aux_field').val(power_user.aux_field);
     $('#tag_import_setting').val(power_user.tag_import_setting);
 
+    $('#stscript_autocomplete_state').val(power_user.stscript.autocomplete.state).trigger('input');
     $('#stscript_autocomplete_autoHide').prop('checked', power_user.stscript.autocomplete.autoHide ?? false).trigger('input');
+    $('#stscript_autocomplete_showInAllMacroFields').prop('checked', power_user.stscript.autocomplete.showInAllMacroFields ?? false).trigger('input');
     $('#stscript_matching').val(power_user.stscript.matching ?? 'fuzzy');
     $('#stscript_autocomplete_style').val(power_user.stscript.autocomplete.style ?? 'theme');
     document.body.setAttribute('data-stscript-style', power_user.stscript.autocomplete.style);
@@ -1658,15 +2189,24 @@ async function loadPowerUserSettings(settings, data) {
     document.querySelector('#stscript_autocomplete_width_right')?.dispatchEvent(new Event('input', { bubbles: true }));
 
     $('#restore_user_input').prop('checked', power_user.restore_user_input);
+    $('#llamacpp_jspace_analyzer').prop('checked', power_user.llamacpp_jspace_analyzer);
 
     $('#chat_truncation').val(power_user.chat_truncation);
     $('#chat_truncation_counter').val(power_user.chat_truncation);
+    $('#chat_inline_image_messages').val(power_user.chat_inline_image_messages);
+    $('#chat_inline_image_messages_counter').val(power_user.chat_inline_image_messages);
+    $('#chat_inline_image_max_dimension').val(power_user.chat_inline_image_max_dimension);
+    $('#chat_inline_image_max_dimension_counter').val(power_user.chat_inline_image_max_dimension);
+    $('#chat_inline_image_conversion').val(power_user.chat_inline_image_conversion || 'default');
 
     $('#streaming_fps').val(power_user.streaming_fps);
     $('#streaming_fps_counter').val(power_user.streaming_fps);
 
     $('#smooth_streaming').prop('checked', power_user.smooth_streaming);
+    $('#smooth_streaming_no_think').prop('checked', power_user.smooth_streaming_no_think);
     $('#smooth_streaming_speed').val(power_user.smooth_streaming_speed);
+
+    $('#stream_fade_in').prop('checked', power_user.stream_fade_in);
 
     $('#font_scale').val(power_user.font_scale);
     $('#font_scale_counter').val(power_user.font_scale);
@@ -1688,11 +2228,28 @@ async function loadPowerUserSettings(settings, data) {
     $('#shadow-color-picker').attr('color', power_user.shadow_color);
     $('#border-color-picker').attr('color', power_user.border_color);
     $('#reduced_motion').prop('checked', power_user.reduced_motion);
+    $('#chat_workspace_tabs_enabled').prop('checked', power_user.chat_workspace_tabs_enabled);
+    $('#left_tab_animation_speed').val(power_user.left_tab_animation_speed);
     $('#auto-connect-checkbox').prop('checked', power_user.auto_connect);
     $('#auto-load-chat-checkbox').prop('checked', power_user.auto_load_chat);
     $('#forbid_external_media').prop('checked', power_user.forbid_external_media);
     $('#pin_styles').prop('checked', power_user.pin_styles);
     $('#click_to_edit').prop('checked', power_user.click_to_edit);
+    $('#layout_plus_plus').prop('checked', syncLayoutPlusPlusForViewport());
+    $('#hide_tool_messages').prop('checked', power_user.hide_tool_messages);
+    $('body').toggleClass('hide-tool-messages', power_user.hide_tool_messages);
+    $('#auto_list_directory_context').prop('checked', power_user.auto_list_directory_context);
+    $('#enable_dangerous_tools').prop('checked', power_user.enable_dangerous_tools);
+    $('#enable_image_generation').prop('checked', power_user.enable_image_generation);
+    $('#sd_tool_url').val(power_user.sd_tool_url);
+    $('#enable_browser_tools').prop('checked', power_user.enable_browser_tools);
+    $('#tool_click_to_execute').prop('checked', power_user.tool_click_to_execute);
+    $('#tool_bypass_mcp_mutable_warning').prop('checked', power_user.tool_bypass_mcp_mutable_warning);
+    $('#tool_auto_continue').prop('checked', power_user.tool_auto_continue);
+    $('#tool_output_truncation_limit, #tool_output_truncation_limit_counter').val(power_user.tool_output_truncation_limit);
+    $('#tool_max_stop_sequences, #tool_max_stop_sequences_counter').val(power_user.tool_max_stop_sequences);
+    $('#media_display').val(power_user.media_display);
+    $('#image_overswipe').val(power_user.image_overswipe);
 
     for (const theme of themes) {
         const option = document.createElement('option');
@@ -1719,6 +2276,7 @@ async function loadPowerUserSettings(settings, data) {
     await loadContextSettings();
     await loadSystemPrompts(data);
     await loadReasoningTemplates(data);
+    await loadReasoningRewritePresets(data);
     loadMaxContextUnlocked();
     switchWaifuMode();
     switchSpoilerMode();
@@ -1742,7 +2300,7 @@ function loadCharListState() {
     document.body.classList.toggle('charListGrid', power_user.charListGrid);
 }
 
-function loadMovingUIState() {
+export function loadMovingUIState() {
     if (!isMobile()
         && power_user.movingUIState
         && power_user.movingUI === true) {
@@ -1832,7 +2390,7 @@ function switchMaxContextSize() {
 }
 
 // Fetch a compiled object of all preset settings
-function getContextSettings() {
+export function getContextSettings() {
     let compiledSettings = {};
 
     contextControls.forEach((control) => {
@@ -1852,6 +2410,47 @@ function getContextSettings() {
 // TODO: Maybe add a refresh button to reset settings to preset
 // TODO: Add "global state" if a preset doesn't set the power_user checkboxes
 async function loadContextSettings() {
+    /**
+     * Auto-fix missing fields in the story string
+     * @param {ContextSettings} contextSettings Context settings instance
+     */
+    function autoFixStoryString(contextSettings) {
+        // Already migrated, no need to fix
+        if (!contextSettings || Object.hasOwn(contextSettings, 'story_string_position')) {
+            return;
+        }
+
+        let storyString = contextSettings.story_string || '';
+
+        /**
+         * @param {string} field Missing field name
+         * @param {'start'|'end'} position Position of auto-fix
+         */
+        function autoFixMissingField(field, position) {
+            if (storyString.includes(`{{${field}}}`)) {
+                return;
+            }
+
+            console.warn(`[Story String Validation] Story String is missing a field: ${field}. Adding it at the ${position}.`);
+            const fieldTemplate = `{{#if ${field}}}{{${field}}}\n{{/if}}`;
+            const firstCurlyPosition = storyString.includes('{{') ? storyString.indexOf('{{') : 0;
+            const lastCurlyPosition = storyString.includes('}}') ? storyString.lastIndexOf('}}') + '}}'.length : storyString.length;
+            const lastTrimPosition = storyString.includes('{{trim}}') ? storyString.lastIndexOf('{{trim}}') : storyString.length;
+            const endPosition = Math.min(lastTrimPosition, lastCurlyPosition);
+            storyString = position === 'start'
+                ? storyString.substring(0, firstCurlyPosition) + fieldTemplate + storyString.substring(firstCurlyPosition)
+                : storyString.substring(0, endPosition) + fieldTemplate + storyString.substring(endPosition);
+        }
+
+        autoFixMissingField('anchorBefore', 'start');
+        autoFixMissingField('anchorAfter', 'end');
+
+        contextSettings.story_string = storyString;
+    }
+
+    // Migrate story string to add missing fields
+    autoFixStoryString(power_user.context);
+
     contextControls.forEach(control => {
         const $element = $(`#${control.id}`);
 
@@ -1873,7 +2472,10 @@ async function loadContextSettings() {
         // If the setting already exists, no need to duplicate it
         // TODO: Maybe check the power_user object for the setting instead of a flag?
         $element.on('input', async function () {
-            const value = control.isCheckbox ? !!$(this).prop('checked') : $(this).val();
+            let value = control.isCheckbox ? !!$(this).prop('checked') : $(this).val();
+            if (typeof control.defaultValue === 'number') {
+                value = Number(value);
+            }
             if (control.isGlobalSetting) {
                 power_user[control.property] = value;
             } else {
@@ -1885,6 +2487,10 @@ async function loadContextSettings() {
             }
             saveSettingsDebounced();
         });
+
+        if (control.trigger) {
+            $element.trigger('input');
+        }
     });
 
     context_presets.forEach((preset) => {
@@ -1904,7 +2510,11 @@ async function loadContextSettings() {
             return;
         }
 
+        // Migrate story string to add missing fields
+        autoFixStoryString(preset);
+
         power_user.context.preset = name;
+
         contextControls.forEach(control => {
             const presetValue = preset[control.property] ?? control.defaultValue;
 
@@ -1939,10 +2549,143 @@ async function loadContextSettings() {
             }
         }
 
+        updateBindModelTemplatesState();
+
         saveSettingsDebounced();
     });
 }
 
+
+const FUSE_SEARCH_OPTIONS = Object.freeze({
+    includeScore: true,
+    ignoreLocation: true,
+    useExtendedSearch: true,
+    threshold: 0.2,
+});
+
+/**
+ * Creates a shallow snapshot of a value (copying arrays to detect in-place mutations).
+ * @param {any} value Value to snapshot
+ * @returns {any}
+ */
+function snapshotValue(value) {
+    return Array.isArray(value) ? value.slice() : value;
+}
+
+/**
+ * Checks whether a value still matches a previous snapshot created by `snapshotValue`.
+ * @param {any} current Current value
+ * @param {any} snapshot Previous snapshot
+ * @returns {boolean}
+ */
+function isValueSnapshotEqual(current, snapshot) {
+    if (Array.isArray(current)) {
+        if (!Array.isArray(snapshot) || current.length !== snapshot.length) {
+            return false;
+        }
+        for (let i = 0; i < current.length; i++) {
+            if (current[i] !== snapshot[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return !Array.isArray(snapshot) && current === snapshot;
+}
+
+/**
+ * Snapshots the global tags list (references, ids, and names) for fast cache invalidation.
+ * @returns {Array<{ tag: any, id: any, name: any }>}
+ */
+function snapshotTags() {
+    const snap = new Array(tags.length);
+    for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        snap[i] = { tag, id: tag?.id, name: tag?.name };
+    }
+    return snap;
+}
+
+/**
+ * Checks whether the global tags array still matches a previous snapshot.
+ * @param {Array<{ tag: any, id: any, name: any }>} snapshot Previous tags snapshot
+ * @returns {boolean}
+ */
+function isTagsSnapshotEqual(snapshot) {
+    if (tags.length !== snapshot.length) {
+        return false;
+    }
+    for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        const prev = snapshot[i];
+        if (tag !== prev.tag || tag?.id !== prev.id || tag?.name !== prev.name) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Builds a Map from tag ID to tag name matching `tags.find()` semantics.
+ * @returns {Map<string, string>}
+ */
+function buildTagNameMap() {
+    const tagNameById = new Map();
+    for (let i = 0; i < tags.length; i++) {
+        const tag = tags[i];
+        if (tag && !tagNameById.has(tag.id)) {
+            tagNameById.set(tag.id, tag.name);
+        }
+    }
+    return tagNameById;
+}
+
+/**
+ * Resolves the '||' joined tag names for an entity key using a prebuilt tag name map.
+ * @param {string} key Entity tag_map key
+ * @param {Map<string, string>} tagNameById Prebuilt tag ID -> tag name map
+ * @returns {string}
+ */
+function getEntityTagNames(key, tagNameById) {
+    if (key === null || key === undefined) {
+        return '';
+    }
+    const tagIds = tag_map[key];
+    if (!Array.isArray(tagIds) || tagIds.length === 0) {
+        return '';
+    }
+    const names = [];
+    for (let i = 0; i < tagIds.length; i++) {
+        const id = tagIds[i];
+        if (tagNameById.has(id)) {
+            names.push(tagNameById.get(id));
+        }
+    }
+    return names.join('||');
+}
+
+/**
+ * Runs a Fuse search with optional per-pass result caching.
+ * @template T
+ * @param {string} type Search category from fuzzySearchCategories
+ * @param {() => any} getFuse Lazy provider returning a Fuse instance
+ * @param {string} searchValue The search term
+ * @param {Object.<string, { resultMap: Map<string, any> }>} [fuzzySearchCaches=null] Optional fuzzy search caches
+ * @returns {import('fuse.js').FuseResult<T>[]}
+ */
+function runFuseSearch(type, getFuse, searchValue, fuzzySearchCaches = null) {
+    const cache = fuzzySearchCaches?.[type];
+    if (cache?.resultMap.has(searchValue)) {
+        return cache.resultMap.get(searchValue);
+    }
+
+    const results = getFuse().search(searchValue);
+
+    if (cache) {
+        cache.resultMap.set(searchValue, results);
+    }
+    return results;
+}
 
 /**
  * Common function to perform fuzzy search with optional caching
@@ -1955,41 +2698,86 @@ async function loadContextSettings() {
  * @returns {import('fuse.js').FuseResult<T>[]} Results as items with their score
  */
 export function performFuzzySearch(type, data, keys, searchValue, fuzzySearchCaches = null) {
-    // Check cache if provided
-    if (fuzzySearchCaches) {
-        const cache = fuzzySearchCaches[type];
-        if (cache?.resultMap.has(searchValue)) {
-            return cache.resultMap.get(searchValue);
+    return runFuseSearch(type, () => new Fuse(data, { keys, ...FUSE_SEARCH_OPTIONS }), searchValue, fuzzySearchCaches);
+}
+
+/** @type {{ fuse: any, entries: Array<object>, tagsSnap: Array<{ tag: any, id: any, name: any }> } | null} */
+let charactersFuseCache = null;
+
+/**
+ * Checks whether the cached characters Fuse index is still valid.
+ * @returns {boolean}
+ */
+function isCharactersFuseCacheValid() {
+    if (!charactersFuseCache) {
+        return false;
+    }
+    const { entries, tagsSnap } = charactersFuseCache;
+    if (characters.length !== entries.length || !isTagsSnapshotEqual(tagsSnap)) {
+        return false;
+    }
+    for (let i = 0; i < characters.length; i++) {
+        const c = characters[i];
+        const prev = entries[i];
+        const d = c?.data;
+        if (
+            c !== prev.char
+            || c?.avatar !== prev.avatar
+            || d !== prev.data
+            || d?.name !== prev.name
+            || d?.description !== prev.description
+            || d?.mes_example !== prev.mes_example
+            || d?.scenario !== prev.scenario
+            || d?.personality !== prev.personality
+            || d?.first_mes !== prev.first_mes
+            || d?.creator_notes !== prev.creator_notes
+            || d?.creator !== prev.creator
+            || !isValueSnapshotEqual(d?.tags, prev.dataTags)
+            || !isValueSnapshotEqual(d?.alternate_greetings, prev.alternateGreetings)
+            || !isValueSnapshotEqual(tag_map[c?.avatar], prev.tagIds)
+        ) {
+            return false;
         }
     }
-
-    const fuse = new Fuse(data, {
-        keys: keys,
-        includeScore: true,
-        ignoreLocation: true,
-        useExtendedSearch: true,
-        threshold: 0.2,
-    });
-
-    const results = fuse.search(searchValue);
-
-    // Store in cache if provided
-    if (fuzzySearchCaches) {
-        fuzzySearchCaches[type].resultMap.set(searchValue, results);
-    }
-    return results;
+    return true;
 }
 
 /**
- * Fuzzy search characters by a search term
- * @param {string} searchValue - The search term
- * @param {Object.<string, { resultMap: Map<string, any> }>} [fuzzySearchCaches=null] - Optional fuzzy search caches
- * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
+ * Returns a persistently cached Fuse instance for characters, rebuilding only when character fields or tags change.
+ * @returns {any}
  */
-export function fuzzySearchCharacters(searchValue, fuzzySearchCaches = null) {
+function getCharactersFuse() {
+    if (isCharactersFuseCacheValid()) {
+        return charactersFuseCache.fuse;
+    }
+
+    const entries = new Array(characters.length);
+    for (let i = 0; i < characters.length; i++) {
+        const c = characters[i];
+        const d = c?.data;
+        const avatar = c?.avatar;
+        entries[i] = {
+            char: c,
+            avatar,
+            data: d,
+            name: d?.name,
+            description: d?.description,
+            mes_example: d?.mes_example,
+            scenario: d?.scenario,
+            personality: d?.personality,
+            first_mes: d?.first_mes,
+            creator_notes: d?.creator_notes,
+            creator: d?.creator,
+            dataTags: snapshotValue(d?.tags),
+            alternateGreetings: snapshotValue(d?.alternate_greetings),
+            tagIds: snapshotValue(tag_map[avatar]),
+        };
+    }
+
+    const tagNameById = buildTagNameMap();
     const keys = [
         { name: 'data.name', weight: 20 },
-        { name: '#tags', weight: 10, getFn: (character) => getTagsList(character.avatar).map(x => x.name).join('||') },
+        { name: '#tags', weight: 10, getFn: (character) => getEntityTagNames(character.avatar, tagNameById) },
         { name: 'data.description', weight: 3 },
         { name: 'data.mes_example', weight: 3 },
         { name: 'data.scenario', weight: 2 },
@@ -2001,7 +2789,23 @@ export function fuzzySearchCharacters(searchValue, fuzzySearchCaches = null) {
         { name: 'data.alternate_greetings', weight: 1 },
     ];
 
-    return performFuzzySearch(fuzzySearchCategories.characters, characters, keys, searchValue, fuzzySearchCaches);
+    const fuse = new Fuse(characters, { keys, ...FUSE_SEARCH_OPTIONS });
+    charactersFuseCache = {
+        fuse,
+        entries,
+        tagsSnap: snapshotTags(),
+    };
+    return fuse;
+}
+
+/**
+ * Fuzzy search characters by a search term
+ * @param {string} searchValue - The search term
+ * @param {Object.<string, { resultMap: Map<string, any> }>} [fuzzySearchCaches=null] - Optional fuzzy search caches
+ * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
+ */
+export function fuzzySearchCharacters(searchValue, fuzzySearchCaches = null) {
+    return runFuseSearch(fuzzySearchCategories.characters, getCharactersFuse, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -2025,26 +2829,313 @@ export function fuzzySearchWorldInfo(data, searchValue, fuzzySearchCaches = null
     return performFuzzySearch(fuzzySearchCategories.worldInfo, data, keys, searchValue, fuzzySearchCaches);
 }
 
+const PERSONA_FUSE_KEYS = [
+    { name: 'name', weight: 20 },
+    { name: 'description', weight: 3 },
+];
+
+const PERSONA_FUSE_OPTIONS = {
+    keys: PERSONA_FUSE_KEYS,
+    includeScore: true,
+    ignoreLocation: true,
+    useExtendedSearch: true,
+    threshold: 0.2,
+};
+
+const FUSE_EXTENDED_SYNTAX_RE = /\s|['=^$!|]/;
+
+/** @type {Map<string, { key: string, name: string, description: string, nameLower: string, descLower: string }>} */
+const personaSearchItemsByKey = new Map();
+/** @type {{ keys: string[], items: { key: string, name: string, description: string, nameLower: string, descLower: string }[], fuse: any } | null} */
+let personaSearchCache = null;
+
+function getPersonaSearchItems(data) {
+    const count = data.length;
+    if (personaSearchCache && personaSearchCache.keys.length === count) {
+        let valid = true;
+        for (let i = 0; i < count; i++) {
+            const key = data[i];
+            const item = personaSearchCache.items[i];
+            if (
+                key !== personaSearchCache.keys[i]
+                || item.name !== (power_user.personas[key] ?? '')
+                || item.description !== (power_user.persona_descriptions[key]?.description ?? '')
+            ) {
+                valid = false;
+                break;
+            }
+        }
+        if (valid) {
+            return personaSearchCache;
+        }
+    }
+
+    const items = new Array(count);
+    for (let i = 0; i < count; i++) {
+        const key = data[i];
+        const name = power_user.personas[key] ?? '';
+        const description = power_user.persona_descriptions[key]?.description ?? '';
+        let entry = personaSearchItemsByKey.get(key);
+        if (!entry || entry.name !== name || entry.description !== description) {
+            entry = {
+                key,
+                name,
+                description,
+                nameLower: name.toLowerCase(),
+                descLower: description.toLowerCase(),
+            };
+            personaSearchItemsByKey.set(key, entry);
+        }
+        items[i] = entry;
+    }
+
+    if (personaSearchItemsByKey.size > count) {
+        const liveKeys = new Set(data);
+        for (const key of personaSearchItemsByKey.keys()) {
+            if (!liveKeys.has(key)) {
+                personaSearchItemsByKey.delete(key);
+            }
+        }
+    }
+
+    personaSearchCache = {
+        keys: data.slice(),
+        items,
+        fuse: null,
+    };
+    return personaSearchCache;
+}
+
 /**
- * Fuzzy search persona entries by a search term
+ * Zero-allocation exact + Wu-Manber bit-parallel approximate string matcher (Levenshtein distance <= maxErrors),
+ * accelerated with Baeza-Yates-Perleberg exact-piece partitioning so long texts only run Bitap on
+ * O(m + 2e)-char windows around SIMD indexOf hits of the (maxErrors + 1) disjoint pattern pieces.
+ * Return encoding (zero object allocations):
+ *   >= 0 : exact match at character offset `res`
+ *   -1   : no match within `maxErrors`
+ *   <= -2: fuzzy match with minimum edit distance `(-res - 1)`
+ * @param {string} pattern Lowercased pattern (length <= 31)
+ * @param {number} maxErrors Maximum allowed edits (>= 1)
+ * @returns {(text: string) => number}
+ */
+function createBitapMatcher(pattern, maxErrors) {
+    const m = pattern.length;
+    const matchBit = 1 << (m - 1);
+    const asciiMask = new Int32Array(256).fill(-1);
+    /** @type {Map<number, number>|null} */
+    let extraMask = null;
+
+    for (let j = 0; j < m; j++) {
+        const c = pattern.charCodeAt(j);
+        const clearBit = ~(1 << j);
+        if (c < 256) {
+            asciiMask[c] &= clearBit;
+        } else {
+            if (!extraMask) extraMask = new Map();
+            extraMask.set(c, (extraMask.get(c) ?? -1) & clearBit);
+        }
+    }
+
+    let matchRange;
+    if (maxErrors === 1) {
+        matchRange = (text, start, end) => {
+            let r0 = -1;
+            let r1 = -2;
+            for (let i = start; i < end; i++) {
+                const c = text.charCodeAt(i);
+                const cm = c < 256 ? asciiMask[c] : (extraMask ? (extraMask.get(c) ?? -1) : -1);
+                const oldR0 = r0;
+                r0 = (oldR0 << 1) | cm;
+                r1 = ((r1 << 1) | cm) & (oldR0 << 1) & oldR0 & (r0 << 1);
+                if ((r1 & matchBit) === 0) return 1;
+            }
+            return -1;
+        };
+    } else {
+        const R = new Int32Array(maxErrors + 1);
+        matchRange = (text, start, end) => {
+            for (let d = 0; d <= maxErrors; d++) {
+                R[d] = -1 << d;
+            }
+            let best = maxErrors + 1;
+            for (let i = start; i < end; i++) {
+                const c = text.charCodeAt(i);
+                const cm = c < 256 ? asciiMask[c] : (extraMask ? (extraMask.get(c) ?? -1) : -1);
+                let oldRd = R[0];
+                R[0] = (oldRd << 1) | cm;
+                for (let d = 1; d <= maxErrors; d++) {
+                    const tmp = R[d];
+                    R[d] = ((tmp << 1) | cm) & (oldRd << 1) & oldRd & (R[d - 1] << 1);
+                    oldRd = tmp;
+                }
+                if ((R[maxErrors] & matchBit) === 0) {
+                    for (let d = 1; d <= maxErrors; d++) {
+                        if ((R[d] & matchBit) === 0) {
+                            if (d < best) {
+                                best = d;
+                                if (best === 1) return 1;
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+            return best <= maxErrors ? best : -1;
+        };
+    }
+
+    // Partition pattern into (maxErrors + 1) disjoint pieces; by pigeonhole, any match with <= maxErrors
+    // edits must contain at least one piece verbatim. Order longest-first to minimize false-positive windows.
+    const pieceCount = maxErrors + 1;
+    const pieces = [];
+    for (let p = 0; p < pieceCount; p++) {
+        const offset = Math.floor((p * m) / pieceCount);
+        const end = Math.floor(((p + 1) * m) / pieceCount);
+        pieces.push({ piece: pattern.slice(offset, end), offset });
+    }
+    pieces.sort((a, b) => b.piece.length - a.piece.length);
+
+    return (text) => {
+        const len = text.length;
+        if (len === 0) return -1;
+        if (len <= 64) {
+            const exactPos = text.indexOf(pattern);
+            if (exactPos !== -1) return exactPos;
+            const d = matchRange(text, 0, len);
+            return d === -1 ? -1 : -(d + 1);
+        }
+
+        const budget = len >> 1;
+        let scanned = 0;
+        let best = maxErrors + 1;
+
+        for (let p = 0; p < pieces.length; p++) {
+            const { piece, offset } = pieces[p];
+            let pos = text.indexOf(piece, 0);
+            while (pos !== -1) {
+                if (p === 0 && pos >= offset && text.startsWith(pattern, pos - offset)) {
+                    return pos - offset;
+                }
+                if (best > 1) {
+                    const winStart = pos - offset - maxErrors;
+                    const winEnd = pos - offset + m + maxErrors;
+                    const s = winStart > 0 ? winStart : 0;
+                    const e = winEnd < len ? winEnd : len;
+                    scanned += e - s;
+                    if (scanned > budget) {
+                        if (p === 0) {
+                            const exactPos = text.indexOf(pattern, pos > offset ? pos - offset : 0);
+                            if (exactPos !== -1) return exactPos;
+                        }
+                        const d = matchRange(text, 0, len);
+                        return d === -1 ? -1 : -(d + 1);
+                    }
+                    const d = matchRange(text, s, e);
+                    if (d !== -1 && d < best) {
+                        best = d;
+                        if (best === 1 && p > 0) return -2;
+                    }
+                }
+                pos = text.indexOf(piece, pos + 1);
+            }
+            if (best === 1) return -2;
+        }
+
+        return best <= maxErrors ? -(best + 1) : -1;
+    };
+}
+
+/**
+ * Fuzzy search persona entries by a search term.
+ * Uses per-persona cached lowercase text + native SIMD indexOf for |q|<=4 (where threshold 0.2 allows 0 edits)
+ * and exact-piece partitioned windowed Wu-Manber Bitap for 5<=|q|<=31.
  * @param {*[]} data - persona data array
  * @param {string} searchValue - The search term
  * @param {Object.<string, { resultMap: Map<string, any> }>} [fuzzySearchCaches=null] - Optional fuzzy search caches
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchPersonas(data, searchValue, fuzzySearchCaches = null) {
-    const mappedData = data.map(x => ({
-        key: x,
-        name: power_user.personas[x] ?? '',
-        description: power_user.persona_descriptions[x]?.description ?? '',
-    }));
+    if (!searchValue) {
+        return [];
+    }
 
-    const keys = [
-        { name: 'name', weight: 20 },
-        { name: 'description', weight: 3 },
-    ];
+    if (fuzzySearchCaches) {
+        const cache = fuzzySearchCaches[fuzzySearchCategories.personas];
+        if (cache?.resultMap.has(searchValue)) {
+            return cache.resultMap.get(searchValue);
+        }
+    }
 
-    return performFuzzySearch(fuzzySearchCategories.personas, mappedData, keys, searchValue, fuzzySearchCaches);
+    const cacheEntry = getPersonaSearchItems(data);
+    const items = cacheEntry.items;
+    const qLower = searchValue.toLowerCase();
+    const qLen = qLower.length;
+    let results;
+
+    if (FUSE_EXTENDED_SYNTAX_RE.test(searchValue) || qLen > 31) {
+        if (!cacheEntry.fuse) {
+            cacheEntry.fuse = new Fuse(items, PERSONA_FUSE_OPTIONS);
+        }
+        results = cacheEntry.fuse.search(searchValue);
+    } else {
+        // At Fuse threshold 0.2 with ignoreLocation: true, floor(0.2 * qLen) === 0 for qLen <= 4 -> exact substring only.
+        const matchText = qLen <= 4
+            ? (text) => text.indexOf(qLower)
+            : createBitapMatcher(qLower, Math.floor(0.2 * qLen));
+        results = [];
+
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
+            const nameRes = matchText(item.nameLower);
+            if (nameRes >= 0) {
+                const score = nameRes === 0 ? 0.0001 : 0.001 + (nameRes / (item.nameLower.length + 1)) * 0.01;
+                results.push({ item, refIndex: i, score });
+                continue;
+            }
+            if (nameRes <= -2) {
+                const dist = -nameRes - 1;
+                results.push({ item, refIndex: i, score: 0.02 + (dist / qLen) * 0.05 });
+                continue;
+            }
+            const descRes = matchText(item.descLower);
+            if (descRes >= 0) {
+                const score = 0.1 + (descRes / (item.descLower.length + 1)) * 0.05;
+                results.push({ item, refIndex: i, score });
+            } else if (descRes <= -2) {
+                const dist = -descRes - 1;
+                results.push({ item, refIndex: i, score: 0.2 + (dist / qLen) * 0.2 });
+            }
+        }
+    }
+
+    if (fuzzySearchCaches) {
+        fuzzySearchCaches[fuzzySearchCategories.personas].resultMap.set(searchValue, results);
+    }
+    return results;
+}
+
+const TAG_FUSE_KEYS = [
+    { name: 'name', weight: 1 },
+];
+
+/** @type {{ fuse: any, tagsSnap: Array<{ tag: any, id: any, name: any }> } | null} */
+let tagsFuseCache = null;
+
+/**
+ * Returns a persistently cached Fuse instance for tags, rebuilding only when tags change.
+ * @returns {any}
+ */
+function getTagsFuse() {
+    if (tagsFuseCache && isTagsSnapshotEqual(tagsFuseCache.tagsSnap)) {
+        return tagsFuseCache.fuse;
+    }
+
+    const fuse = new Fuse(tags, { keys: TAG_FUSE_KEYS, ...FUSE_SEARCH_OPTIONS });
+    tagsFuseCache = {
+        fuse,
+        tagsSnap: snapshotTags(),
+    };
+    return fuse;
 }
 
 /**
@@ -2054,11 +3145,76 @@ export function fuzzySearchPersonas(data, searchValue, fuzzySearchCaches = null)
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchTags(searchValue, fuzzySearchCaches = null) {
+    return runFuseSearch(fuzzySearchCategories.tags, getTagsFuse, searchValue, fuzzySearchCaches);
+}
+
+/** @type {{ fuse: any, entries: Array<object>, tagsSnap: Array<{ tag: any, id: any, name: any }> } | null} */
+let groupsFuseCache = null;
+
+/**
+ * Checks whether the cached groups Fuse index is still valid.
+ * @returns {boolean}
+ */
+function isGroupsFuseCacheValid() {
+    if (!groupsFuseCache) {
+        return false;
+    }
+    const { entries, tagsSnap } = groupsFuseCache;
+    if (groups.length !== entries.length || !isTagsSnapshotEqual(tagsSnap)) {
+        return false;
+    }
+    for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        const prev = entries[i];
+        if (
+            g !== prev.group
+            || g?.id !== prev.id
+            || g?.name !== prev.name
+            || !isValueSnapshotEqual(g?.members, prev.members)
+            || !isValueSnapshotEqual(tag_map[g?.id], prev.tagIds)
+        ) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Returns a persistently cached Fuse instance for groups, rebuilding only when group fields or tags change.
+ * @returns {any}
+ */
+function getGroupsFuse() {
+    if (isGroupsFuseCacheValid()) {
+        return groupsFuseCache.fuse;
+    }
+
+    const entries = new Array(groups.length);
+    for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        entries[i] = {
+            group: g,
+            id: g?.id,
+            name: g?.name,
+            members: snapshotValue(g?.members),
+            tagIds: snapshotValue(tag_map[g?.id]),
+        };
+    }
+
+    const tagNameById = buildTagNameMap();
     const keys = [
-        { name: 'name', weight: 1 },
+        { name: 'name', weight: 20 },
+        { name: 'members', weight: 15 },
+        { name: '#tags', weight: 10, getFn: (group) => getEntityTagNames(group.id, tagNameById) },
+        { name: 'id', weight: 1 },
     ];
 
-    return performFuzzySearch(fuzzySearchCategories.tags, tags, keys, searchValue, fuzzySearchCaches);
+    const fuse = new Fuse(groups, { keys, ...FUSE_SEARCH_OPTIONS });
+    groupsFuseCache = {
+        fuse,
+        entries,
+        tagsSnap: snapshotTags(),
+    };
+    return fuse;
 }
 
 /**
@@ -2068,14 +3224,7 @@ export function fuzzySearchTags(searchValue, fuzzySearchCaches = null) {
  * @returns {import('fuse.js').FuseResult<any>[]} Results as items with their score
  */
 export function fuzzySearchGroups(searchValue, fuzzySearchCaches = null) {
-    const keys = [
-        { name: 'name', weight: 20 },
-        { name: 'members', weight: 15 },
-        { name: '#tags', weight: 10, getFn: (group) => getTagsList(group.id).map(x => x.name).join('||') },
-        { name: 'id', weight: 1 },
-    ];
-
-    return performFuzzySearch(fuzzySearchCategories.groups, groups, keys, searchValue, fuzzySearchCaches);
+    return runFuseSearch(fuzzySearchCategories.groups, getGroupsFuse, searchValue, fuzzySearchCaches);
 }
 
 /**
@@ -2084,12 +3233,15 @@ export function fuzzySearchGroups(searchValue, fuzzySearchCaches = null) {
  * @param {object} [options] Additional options.
  * @param {string} [options.customStoryString] Custom story string template.
  * @param {InstructSettings} [options.customInstructSettings] Custom instruct settings.
+ * @param {ContextSettings} [options.customContextSettings] Custom context settings.
  * @returns {string} The rendered story string.
  */
-export function renderStoryString(params, { customStoryString = null, customInstructSettings = null } = {}) {
+export function renderStoryString(params, { customStoryString = null, customInstructSettings = null, customContextSettings = null } = {}) {
     try {
-        const storyString = customStoryString ?? power_user.context.story_string;
         const instructSettings = structuredClone(customInstructSettings ?? power_user.instruct);
+        const contextSettings = structuredClone(customContextSettings ?? power_user.context);
+        const storyString = customStoryString ?? contextSettings.story_string;
+        const storyStringPosition = contextSettings.story_string_position ?? extension_prompt_types.IN_PROMPT;
 
         // Validate and log possible warnings/errors
         validateStoryString(storyString, params);
@@ -2107,8 +3259,8 @@ export function renderStoryString(params, { customStoryString = null, customInst
         output = output.replace(/^\n+/, '');
 
         // add a newline to the end of the story string if it doesn't have one
-        if (output.length > 0 && !output.endsWith('\n')) {
-            if (!instructSettings.enabled || instructSettings.wrap) {
+        if (output.length > 0 && !output.endsWith('\n') && storyStringPosition !== extension_prompt_types.IN_CHAT) {
+            if (!instructSettings.enabled || (instructSettings.wrap && !instructSettings.story_string_suffix)) {
                 output += '\n';
             }
         }
@@ -2170,29 +3322,42 @@ function validateStoryString(storyString, params) {
 }
 
 
-const sortFunc = (a, b) => power_user.sort_order == 'asc' ? compareFunc(a, b) : compareFunc(b, a);
-const compareFunc = (first, second) => {
-    const a = first[power_user.sort_field];
-    const b = second[power_user.sort_field];
+const entityNameCollator = new Intl.Collator();
+/** @type {Map<string|number, number>} */
+const timestampMsCache = new Map();
 
-    if (power_user.sort_field === 'create_date') {
-        return sortMoments(timestampToMoment(b), timestampToMoment(a));
+/**
+ * Returns numeric epoch milliseconds for a timestamp, caching parsed values across sorts.
+ * @param {string|number|Date|undefined} value Raw timestamp value
+ * @returns {number} Epoch milliseconds, or NaN if invalid
+ */
+function getCachedTimestampMs(value) {
+    if (typeof value === 'string' || typeof value === 'number') {
+        const cached = timestampMsCache.get(value);
+        if (cached !== undefined) {
+            return cached;
+        }
+        const ms = timestampToMoment(value).valueOf();
+        timestampMsCache.set(value, ms);
+        return ms;
     }
+    return timestampToMoment(value).valueOf();
+}
 
-    switch (power_user.sort_rule) {
-        case 'boolean':
-            if (a === true || a === 'true') return 1;  // Prioritize 'true' or true
-            if (b === true || b === 'true') return -1; // Prioritize 'true' or true
-            if (a && !b) return -1;        // Move truthy values to the end
-            if (!a && b) return 1;         // Move falsy values to the beginning
-            if (a === b) return 0;         // Sort equal values normally
-            return a < b ? -1 : 1;         // Sort non-boolean values normally
-        default:
-            return typeof a == 'string'
-                ? a.localeCompare(b)
-                : a - b;
-    }
-};
+/**
+ * Compares two values using boolean sort rules.
+ * @param {any} a First value
+ * @param {any} b Second value
+ * @returns {number} Comparison result
+ */
+function compareBooleanValues(a, b) {
+    if (a === true || a === 'true') return 1;  // Prioritize 'true' or true
+    if (b === true || b === 'true') return -1; // Prioritize 'true' or true
+    if (a && !b) return -1;        // Move truthy values to the end
+    if (!a && b) return 1;         // Move falsy values to the beginning
+    if (a === b) return 0;         // Sort equal values normally
+    return a < b ? -1 : 1;         // Sort non-boolean values normally
+}
 
 /**
  * Sorts an array of entities based on the current sort settings
@@ -2202,32 +3367,87 @@ const compareFunc = (first, second) => {
  */
 export function sortEntitiesList(entities, forceSearch, filterHelper = null) {
     filterHelper = filterHelper ?? entitiesFilter;
-    if (power_user.sort_field == undefined || entities.length === 0) {
+    const sortField = power_user.sort_field;
+    if (sortField == undefined || entities.length <= 1) {
         return;
     }
 
-    const isSearch = forceSearch || $('#character_sort_order option[data-field="search"]').is(':selected');
+    const sortOrderSelect = /** @type {HTMLSelectElement|null} */ (document.getElementById('character_sort_order'));
+    const isSearch = forceSearch || sortOrderSelect?.selectedOptions?.[0]?.dataset?.field === 'search';
 
     if (!isSearch && power_user.sort_order === 'random') {
         shuffle(entities);
         return;
     }
 
+    if (isSearch) {
+        const searchScores = filterHelper.scoreCache?.get(FILTER_TYPES.SEARCH);
+        const entityScores = new Map();
+        for (let i = 0; i < entities.length; i++) {
+            const entity = entities[i];
+            if (entity.type !== 'tag') {
+                const key = `${entity.type}.${entity.id}`;
+                entityScores.set(entity, searchScores ? searchScores.get(key) : filterHelper.getScore(FILTER_TYPES.SEARCH, key));
+            }
+        }
+
+        entities.sort((a, b) => {
+            // Sort tags/folders will always be at the top. Their original sorting will be kept, to respect manual tag sorting.
+            if (a.type === 'tag' || b.type === 'tag') {
+                return (a.type === 'tag' ? -1 : 1) - (b.type === 'tag' ? -1 : 1);
+            }
+            return entityScores.get(a) - entityScores.get(b);
+        });
+        return;
+    }
+
+    const isAsc = power_user.sort_order == 'asc';
+
+    if (sortField === 'create_date') {
+        const entityTimestamps = new Map();
+        for (let i = 0; i < entities.length; i++) {
+            const entity = entities[i];
+            if (entity.type !== 'tag') {
+                entityTimestamps.set(entity, getCachedTimestampMs(entity.item[sortField]));
+            }
+        }
+
+        entities.sort((a, b) => {
+            if (a.type === 'tag' || b.type === 'tag') {
+                return (a.type === 'tag' ? -1 : 1) - (b.type === 'tag' ? -1 : 1);
+            }
+            const rawA = entityTimestamps.get(a);
+            const rawB = entityTimestamps.get(b);
+            const aTime = Number.isNaN(rawA) ? -Infinity : rawA;
+            const bTime = Number.isNaN(rawB) ? -Infinity : rawB;
+            return isAsc
+                ? (aTime < bTime ? -1 : (aTime > bTime ? 1 : 0))
+                : (bTime < aTime ? -1 : (bTime > aTime ? 1 : 0));
+        });
+        return;
+    }
+
+    if (power_user.sort_rule === 'boolean') {
+        entities.sort((a, b) => {
+            if (a.type === 'tag' || b.type === 'tag') {
+                return (a.type === 'tag' ? -1 : 1) - (b.type === 'tag' ? -1 : 1);
+            }
+            const first = isAsc ? a.item : b.item;
+            const second = isAsc ? b.item : a.item;
+            return compareBooleanValues(first[sortField], second[sortField]);
+        });
+        return;
+    }
+
     entities.sort((a, b) => {
-        // Sort tags/folders will always be at the top. Their original sorting will be kept, to respect manual tag sorting.
         if (a.type === 'tag' || b.type === 'tag') {
-            // The one that is a tag will be at the top
             return (a.type === 'tag' ? -1 : 1) - (b.type === 'tag' ? -1 : 1);
         }
-
-        // If we have search sorting, we take scores and use those
-        if (isSearch) {
-            const aScore = filterHelper.getScore(FILTER_TYPES.SEARCH, `${a.type}.${a.id}`);
-            const bScore = filterHelper.getScore(FILTER_TYPES.SEARCH, `${b.type}.${b.id}`);
-            return (aScore - bScore);
-        }
-
-        return sortFunc(a.item, b.item);
+        const firstVal = isAsc ? a.item[sortField] : b.item[sortField];
+        const secondVal = isAsc ? b.item[sortField] : a.item[sortField];
+        return typeof firstVal === 'string'
+            ? entityNameCollator.compare(firstVal, secondVal)
+            : firstVal - secondVal;
     });
 }
 
@@ -2342,7 +3562,7 @@ async function saveTheme(name = undefined, theme = undefined) {
             return;
         }
 
-        name = String(newName);
+        name = await getSanitizedFilename(String(newName));
     }
 
     if (typeof theme !== 'object') {
@@ -2370,10 +3590,9 @@ async function saveTheme(name = undefined, theme = undefined) {
         option.value = name;
         option.innerText = name;
         $('#themes').append(option);
-    }
-    else {
+    } else {
         themes[themeIndex] = theme;
-        $(`#themes option[value="${name}"]`).attr('selected', true);
+        $(`#themes option[value="${name}"]`).prop('selected', true);
     }
 
     power_user.theme = name;
@@ -2385,9 +3604,8 @@ async function saveTheme(name = undefined, theme = undefined) {
 /**
  * Gets a snapshot of the current theme settings.
  * @param {string} name Name of the theme
- * @returns {object} Theme object
  */
-function getThemeObject(name) {
+export function getThemeObject(name) {
     return {
         name,
         blur_strength: power_user.blur_strength,
@@ -2417,6 +3635,7 @@ function getThemeObject(name) {
         mesIDDisplay_enabled: power_user.mesIDDisplay_enabled,
         hideChatAvatars_enabled: power_user.hideChatAvatars_enabled,
         message_token_count_enabled: power_user.message_token_count_enabled,
+        message_cost_enabled: power_user.message_cost_enabled,
         expand_message_actions: power_user.expand_message_actions,
         enableZenSliders: power_user.enableZenSliders,
         enableLabMode: power_user.enableLabMode,
@@ -2428,13 +3647,16 @@ function getThemeObject(name) {
         compact_input_area: power_user.compact_input_area,
         show_swipe_num_all_messages: power_user.show_swipe_num_all_messages,
         click_to_edit: power_user.click_to_edit,
+        layout_plus_plus: syncLayoutPlusPlusForViewport(),
+        layout_plus_plus_modes: { ...power_user.layout_plus_plus_modes },
+        media_display: power_user.media_display,
     };
 }
 
 /**
  * Applies imported theme properties to the theme object.
  * @param {object} parsed Parsed object to get the theme from.
- * @returns {object} Theme assigned to the parsed object.
+ * @returns {Theme} Theme assigned to the parsed object.
  */
 function getNewTheme(parsed) {
     const theme = getThemeObject(parsed.name);
@@ -2453,7 +3675,7 @@ async function saveMovingUI() {
         return;
     }
 
-    const name = String(popupResult);
+    const name = await getSanitizedFilename(String(popupResult));
 
     const movingUIPreset = {
         name,
@@ -2477,10 +3699,9 @@ async function saveMovingUI() {
             option.value = name;
             option.innerText = name;
             $('#movingUIPresets').append(option);
-        }
-        else {
+        } else {
             movingUIPresets[movingUIPresetIndex] = movingUIPreset;
-            $(`#movingUIPresets option[value="${name}"]`).attr('selected', true);
+            $(`#movingUIPresets option[value="${name}"]`).prop('selected', true);
         }
 
         power_user.movingUIPreset = name;
@@ -2633,17 +3854,13 @@ async function doRandomChat(_, tagName) {
         return randomIndex.toString();
     }
 
-    resetSelectedGroup();
     const characterId = getRandomCharacterId();
     if (!characterId) {
         toastr.error('No characters found');
         return;
     }
-    setCharacterId(characterId);
-    setActiveCharacter(characters[characterId]?.avatar);
-    setActiveGroup(null);
-    await delay(1);
-    await reloadCurrentChat();
+    if (!await selectCharacterById(characterId)) return '';
+    setActiveCharacter(characters[characterId]);
     return characters[characterId]?.name;
 }
 
@@ -2658,7 +3875,7 @@ async function loadUntilMesId(mesId) {
     while (getFirstDisplayedMessageId() > mesId && getFirstDisplayedMessageId() !== 0) {
         await showMoreMessages();
         await delay(1);
-        target = $('#chat').find(`.mes[mesid=${mesId}]`);
+        target = $('#chat').find(`.mes[mesid="${mesId}"]`);
 
         if (target.length) {
             break;
@@ -2673,9 +3890,10 @@ async function loadUntilMesId(mesId) {
     return target;
 }
 
-async function doMesCut(_, text) {
+async function doMesCut(args, text) {
     console.debug(`was asked to cut message id #${text}`);
     const range = stringToRange(text, 0, chat.length - 1);
+    const deleteToolCalls = args?.toolcalls === undefined || isTrueBoolean(args.toolcalls);
 
     //reject invalid args or no args
     if (!range) {
@@ -2683,13 +3901,16 @@ async function doMesCut(_, text) {
         return;
     }
 
-    let totalMesToCut = (range.end - range.start) + 1;
-    let mesIDToCut = range.start;
+    const messagesToCut = chat.slice(range.start, range.end + 1);
     let cutText = '';
 
-    for (let i = 0; i < totalMesToCut; i++) {
-        cutText += (chat[mesIDToCut]?.mes || '') + '\n';
-        let done = false;
+    for (const message of messagesToCut) {
+        const mesIDToCut = chat.indexOf(message);
+        if (mesIDToCut === -1) {
+            continue;
+        }
+
+        cutText += (message?.mes || '') + '\n';
         let mesToCut = $('#chat').find(`.mes[mesid=${mesIDToCut}]`);
 
         if (!mesToCut.length) {
@@ -2701,19 +3922,15 @@ async function doMesCut(_, text) {
         }
 
         setEditedMessageId(mesIDToCut);
-        eventSource.once(event_types.MESSAGE_DELETED, () => {
-            done = true;
-        });
-        mesToCut.find('.mes_edit_delete').trigger('click', { fromSlashCommand: true });
-        while (!done) {
-            await delay(1);
-        }
+        await deleteMessage(mesIDToCut, null, false, deleteToolCalls);
     }
+
+    await saveChatConditional();
 
     return cutText;
 }
 
-async function doDelMode(_, text) {
+async function doDelMode(args, text) {
     //reject invalid args
     if (text && isNaN(text)) {
         toastr.warning('Must enter a number or nothing.');
@@ -2722,7 +3939,8 @@ async function doDelMode(_, text) {
 
     // Just enter the delete mode.
     if (!text) {
-        $('#option_delete_mes').trigger('click', { fromSlashCommand: true });
+        const deleteToolCalls = args?.toolcalls === undefined || isTrueBoolean(args.toolcalls);
+        $('#option_delete_mes').trigger('click', { fromSlashCommand: true, deleteToolCalls });
         return '';
     }
 
@@ -2739,7 +3957,7 @@ async function doDelMode(_, text) {
     }
 
     const range = `${chat.length - count}-${chat.length - 1}`;
-    return doMesCut(_, range);
+    return doMesCut(args, range);
 }
 
 function doResetPanels() {
@@ -2747,210 +3965,64 @@ function doResetPanels() {
     return '';
 }
 
-function setAvgBG() {
-    const bgimg = new Image();
-    bgimg.src = $('#bg1')
-        .css('background-image')
-        .replace(/^url\(['"]?/, '')
-        .replace(/['"]?\)$/, '');
+async function setAvgBG(args) {
+    const nameOverride = args?.name ? String(args.name).trim() : '';
+    const bgOverride = args?.bg ? String(args.bg).trim() : '';
+    const force = isTrueBoolean(args?.force?.toString());
 
-    /*     const charAvatar = new Image()
-        charAvatar.src = $("#avatar_load_preview")
-            .attr('src')
+    let bgUrl;
+
+    if (bgOverride) {
+        // Use the specified background file
+        const isCustom = isCustomBackgroundUrl(bgOverride);
+        bgUrl = isCustom ? bgOverride : getBackgroundPath(bgOverride);
+    } else {
+        // Use the currently active background
+        bgUrl = $('#bg1')
+            .css('background-image')
             .replace(/^url\(['"]?/, '')
             .replace(/['"]?\)$/, '');
-
-        const userAvatar = new Image()
-        userAvatar.src = $("#user_avatar_block .avatar.selected img")
-            .attr('src')
-            .replace(/^url\(['"]?/, '')
-            .replace(/['"]?\)$/, ''); */
-
-
-    bgimg.onload = function () {
-        var rgb = getAverageRGB(bgimg);
-        //console.log(`average color of the bg is:`)
-        //console.log(rgb);
-        $('#blur-tint-color-picker').attr('color', 'rgb(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ')');
-
-        const backgroundColorString = $('#blur-tint-color-picker').attr('color')
-            .replace('rgba', '')
-            .replace('rgb', '')
-            .replace('(', '[')
-            .replace(')', ']');   //[50, 120, 200, 1]; // Example background color
-        const backgroundColorArray = JSON.parse(backgroundColorString); //[200, 200, 200, 1]
-        console.log(backgroundColorArray);
-        $('#main-text-color-picker').attr('color', getReadableTextColor(backgroundColorArray));
-        console.log($('#main-text-color-picker').attr('color')); // Output: 'rgba(0, 47, 126, 1)'
-    };
-
-    /*     charAvatar.onload = function () {
-            var rgb = getAverageRGB(charAvatar);
-            //console.log(`average color of the AI avatar is:`);
-            //console.log(rgb);
-            $("#bot-mes-blur-tint-color-picker").attr('color', 'rgb(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ')');
-        }
-
-        userAvatar.onload = function () {
-            var rgb = getAverageRGB(userAvatar);
-            //console.log(`average color of the user avatar is:`);
-            //console.log(rgb);
-            $("#user-mes-blur-tint-color-picker").attr('color', 'rgb(' + rgb.r + ',' + rgb.g + ',' + rgb.b + ')');
-        } */
-
-    function getAverageRGB(imgEl) {
-
-        var blockSize = 5, // only visit every 5 pixels
-            defaultRGB = { r: 0, g: 0, b: 0 }, // for non-supporting envs
-            canvas = document.createElement('canvas'),
-            context = canvas.getContext && canvas.getContext('2d'),
-            data, width, height,
-            i = -4,
-            length,
-            rgb = { r: 0, g: 0, b: 0 },
-            count = 0;
-
-        if (!context) {
-            return defaultRGB;
-        }
-
-        height = canvas.height = imgEl.naturalHeight || imgEl.offsetHeight || imgEl.height;
-        width = canvas.width = imgEl.naturalWidth || imgEl.offsetWidth || imgEl.width;
-        context.drawImage(imgEl, 0, 0);
-
-        try {
-            data = context.getImageData(0, 0, width, height);
-        } catch (e) {
-            /* security error, img on diff domain */alert('x');
-            return defaultRGB;
-        }
-
-        length = data.data.length;
-        while ((i += blockSize * 4) < length) {
-            ++count;
-            rgb.r += data.data[i];
-            rgb.g += data.data[i + 1];
-            rgb.b += data.data[i + 2];
-        }
-
-        // ~~ used to floor values
-        rgb.r = ~~(rgb.r / count);
-        rgb.g = ~~(rgb.g / count);
-        rgb.b = ~~(rgb.b / count);
-
-        return rgb;
-
     }
 
-    /**
-     * Converts an HSL color value to RGB.
-     * @param {number} h Hue value
-     * @param {number} s Saturation value
-     * @param {number} l Luminance value
-     * @return {Array} The RGB representation
-     */
-    function hslToRgb(h, s, l) {
-        const hueToRgb = (p, q, t) => {
-            if (t < 0) t += 1;
-            if (t > 1) t -= 1;
-            if (t < 1 / 6) return p + (q - p) * 6 * t;
-            if (t < 1 / 2) return q;
-            if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
-            return p;
-        };
-
-        if (s === 0) {
-            return [l, l, l];
-        }
-
-        const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
-        const p = 2 * l - q;
-        const r = hueToRgb(p, q, h + 1 / 3);
-        const g = hueToRgb(p, q, h);
-        const b = hueToRgb(p, q, h - 1 / 3);
-
-        return [r * 255, g * 255, b * 255];
+    if (!bgUrl || bgUrl === 'none') {
+        toastr.warning('No background image set.');
+        return '';
     }
 
-    //this version keeps BG and main text in same hue
-    /* function getReadableTextColor(rgb) {
-         const [r, g, b] = rgb;
+    // Build theme name from background filename or use override
+    const bgName = deriveBackgroundName(bgUrl);
+    const themeName = nameOverride || `bgcol - ${bgName}`;
 
-         // Convert RGB to HSL
-         const rgbToHsl = (r, g, b) => {
-             const max = Math.max(r, g, b);
-             const min = Math.min(r, g, b);
-             const d = max - min;
-             const l = (max + min) / 2;
-
-             if (d === 0) return [0, 0, l];
-
-             const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-             const h = (() => {
-                 switch (max) {
-                     case r:
-                         return (g - b) / d + (g < b ? 6 : 0);
-                     case g:
-                         return (b - r) / d + 2;
-                     case b:
-                         return (r - g) / d + 4;
-                 }
-             })() / 6;
-
-             return [h, s, l];
-         };
-         const [h, s, l] = rgbToHsl(r / 255, g / 255, b / 255);
-
-         // Calculate appropriate text color based on background color
-         const targetLuminance = l > 0.5 ? 0.2 : 0.8;
-         const targetSaturation = s > 0.5 ? s - 0.2 : s + 0.2;
-         const [rNew, gNew, bNew] = hslToRgb(h, targetSaturation, targetLuminance);
-
-         // Return the text color in RGBA format
-         return `rgba(${rNew.toFixed(0)}, ${gNew.toFixed(0)}, ${bNew.toFixed(0)}, 1)`;
-     }*/
-
-    //this version makes main text complimentary color to BG color
-    function getReadableTextColor(rgb) {
-        const [r, g, b] = rgb;
-
-        // Convert RGB to HSL
-        const rgbToHsl = (r, g, b) => {
-            const max = Math.max(r, g, b);
-            const min = Math.min(r, g, b);
-            const d = max - min;
-            const l = (max + min) / 2;
-
-            if (d === 0) return [0, 0, l];
-
-            const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-            const h = (() => {
-                switch (max) {
-                    case r:
-                        return (g - b) / d + (g < b ? 6 : 0);
-                    case g:
-                        return (b - r) / d + 2;
-                    case b:
-                        return (r - g) / d + 4;
-                }
-            })() / 6;
-
-            return [h, s, l];
-        };
-        const [h, s, l] = rgbToHsl(r / 255, g / 255, b / 255);
-
-        // Calculate complementary color based on background color
-        const complementaryHue = (h + 0.5) % 1;
-        const complementarySaturation = s > 0.5 ? s - 0.6 : s + 0.6;
-        const complementaryLuminance = l > 0.5 ? 0.2 : 0.8;
-
-        // Convert complementary color back to RGB
-        const [rNew, gNew, bNew] = hslToRgb(complementaryHue, complementarySaturation, complementaryLuminance);
-
-        // Return the text color in RGBA format
-        return `rgba(${rNew.toFixed(0)}, ${gNew.toFixed(0)}, ${bNew.toFixed(0)}, 1)`;
+    // Check if a theme with the same name already exists
+    if (themes.some(t => t.name === themeName) && !force) {
+        toastr.warning('Pass "force=true" to overwrite.', `A theme named "${themeName}" already exists.`);
+        return '';
     }
 
+    const bgimg = new Image();
+    bgimg.crossOrigin = 'anonymous';
+    bgimg.src = bgUrl;
+
+    await new Promise((resolve, reject) => {
+        bgimg.onload = resolve;
+        bgimg.onerror = () => reject(new Error('Failed to load background image'));
+    });
+
+    // Extract dominant vivid color using Oklch-weighted sampling
+    const dominantRgb = extractDominantColor(bgimg);
+
+    // Generate a full theme palette from the dominant color
+    const palette = generateThemePalette(dominantRgb);
+
+    // Create theme object from current settings, then override colors
+    const theme = getThemeObject(themeName);
+    Object.assign(theme, palette);
+
+    // Save as a new theme
+    await saveTheme(themeName, theme);
+    applyTheme(themeName);
+
+    toastr.success(`Theme "${themeName}" generated and applied.`);
     return '';
 }
 
@@ -3127,7 +4199,7 @@ export function forceCharacterEditorTokenize() {
     $('#character_popup').trigger('input');
 }
 
-$(document).ready(() => {
+jQuery(() => {
     const adjustAutocompleteDebounced = debounce(() => {
         $('.ui-autocomplete-input').each(function () {
             const isOpen = $(this).autocomplete('widget')[0].style.display !== 'none';
@@ -3138,12 +4210,12 @@ $(document).ready(() => {
     });
 
     const reportZoomLevelDebounced = debounce(() => {
-        const zoomLevel = Number(window.devicePixelRatio).toFixed(2) || 1;
+        const zoomLevel = parseFloat(Number(window.devicePixelRatio).toFixed(2)) || 1;
         const winWidth = window.innerWidth;
         const winHeight = window.innerHeight;
         const originalWidth = winWidth * zoomLevel;
         const originalHeight = winHeight * zoomLevel;
-        console.log(`Window resize: ${coreTruthWinWidth}x${coreTruthWinHeight} -> ${window.innerWidth}x${window.innerHeight}`);
+        console.debug(`Window resize: ${coreTruthWinWidth}x${coreTruthWinHeight} -> ${window.innerWidth}x${window.innerHeight}`);
         console.debug(`Zoom: ${zoomLevel}, X:${winWidth}, Y:${winHeight}, original: ${originalWidth}x${originalHeight} `);
         return zoomLevel;
     });
@@ -3154,6 +4226,7 @@ $(document).ready(() => {
     $(window).on('resize', async () => {
         adjustAutocompleteDebounced();
         setHotswapsDebounced();
+        switchLayoutPlusPlus();
 
         if (isMobile()) {
             return;
@@ -3163,8 +4236,8 @@ $(document).ready(() => {
 
         //attempt to scale movingUI elements naturally across window resizing/zooms
         //this will still break if the zoom level causes mobile styles to come into play.
-        const scaleY = Number(window.innerHeight / coreTruthWinHeight).toFixed(4);
-        const scaleX = Number(window.innerWidth / coreTruthWinWidth).toFixed(4);
+        const scaleY = parseFloat(Number(window.innerHeight / coreTruthWinHeight).toFixed(4));
+        const scaleX = parseFloat(Number(window.innerWidth / coreTruthWinWidth).toFixed(4));
 
         if (Object.keys(power_user.movingUIState).length > 0) {
             for (var elmntName of Object.keys(power_user.movingUIState)) {
@@ -3212,7 +4285,7 @@ $(document).ready(() => {
     });
 
     // Settings that go to settings.json
-    $('#collapse-newlines-checkbox').change(function () {
+    $('#collapse-newlines-checkbox').on('change', function () {
         power_user.collapse_newlines = !!$(this).prop('checked');
         saveSettingsDebounced();
     });
@@ -3220,7 +4293,7 @@ $(document).ready(() => {
     // include newline is the child of trim sentences
     // if include newline is checked, trim sentences must be checked
     // if trim sentences is unchecked, include newline must be unchecked
-    $('#trim_sentences_checkbox').change(function () {
+    $('#trim_sentences_checkbox').on('change', function () {
         power_user.trim_sentences = !!$(this).prop('checked');
         saveSettingsDebounced();
     });
@@ -3241,6 +4314,16 @@ $(document).ready(() => {
         $('#context_derived').parent().find('i').toggleClass('toggleEnabled', !!power_user.context_derived);
     });
 
+    $('#instruct_derived').on('input', function () {
+        const value = !!$(this).prop('checked');
+        power_user.instruct_derived = value;
+        saveSettingsDebounced();
+    });
+
+    $('#instruct_derived').on('change', function () {
+        $('#instruct_derived').parent().find('i').toggleClass('toggleEnabled', !!power_user.instruct_derived);
+    });
+
     $('#context_size_derived').on('input', function () {
         const value = !!$(this).prop('checked');
         power_user.context_size_derived = value;
@@ -3251,7 +4334,20 @@ $(document).ready(() => {
         $('#context_size_derived').prop('checked', !!power_user.context_size_derived);
     });
 
-    $('#always-force-name2-checkbox').change(function () {
+    $('#context_story_string_position').on('input', function () {
+        const value = Number($(this).val());
+        $('#context_story_string_inject_settings').toggle(value === extension_prompt_types.IN_CHAT);
+    });
+
+    $('#bind_model_templates').on('input', function () {
+        if (bindModelTemplates(power_user, online_status)) {
+            saveSettingsDebounced();
+        }
+    });
+
+    $('#bind_model_templates').on('change', updateBindModelTemplatesState);
+
+    $('#always-force-name2-checkbox').on('change', function () {
         power_user.always_force_name2 = !!$(this).prop('checked');
         saveSettingsDebounced();
     });
@@ -3267,7 +4363,7 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
-    $('#chat-show-reply-prefix-checkbox').change(function () {
+    $('#chat-show-reply-prefix-checkbox').on('change', function () {
         power_user.show_user_prompt_bias = !!$(this).prop('checked');
         reloadCurrentChat();
         saveSettingsDebounced();
@@ -3313,14 +4409,14 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
-    $('#fast_ui_mode').change(function () {
+    $('#fast_ui_mode').on('change', function () {
         power_user.fast_ui_mode = $(this).prop('checked');
         switchUiMode();
         saveSettingsDebounced();
     });
 
     $('#waifuMode').on('change', () => {
-        power_user.waifuMode = $('#waifuMode').prop('checked');
+        power_user.waifuMode = !!$('#waifuMode').prop('checked');
         switchWaifuMode();
         saveSettingsDebounced();
     });
@@ -3331,13 +4427,13 @@ $(document).ready(() => {
         applyCustomCSS();
     });
 
-    $('#movingUImode').change(function () {
+    $('#movingUImode').on('change', function () {
         power_user.movingUI = $(this).prop('checked');
         switchMovingUI();
         saveSettingsDebounced();
     });
 
-    $('#noShadowsmode').change(function () {
+    $('#noShadowsmode').on('change', function () {
         power_user.noShadows = $(this).prop('checked');
         applyNoShadows();
         saveSettingsDebounced();
@@ -3368,7 +4464,7 @@ $(document).ready(() => {
 
     $('#chat_width_slider').on('input', function (e, data) {
         const applyMode = data?.forced ? 'forced' : 'normal';
-        power_user.chat_width = Number(e.target.value);
+        power_user.chat_width = Number($(this).val());
         applyChatWidth(applyMode);
         saveSettingsDebounced();
         setHotswapsDebounced();
@@ -3377,6 +4473,24 @@ $(document).ready(() => {
     $('#chat_truncation').on('input', function () {
         power_user.chat_truncation = Number($('#chat_truncation').val());
         $('#chat_truncation_counter').val(power_user.chat_truncation);
+        saveSettingsDebounced();
+    });
+
+    $('#chat_inline_image_messages').on('input', function () {
+        power_user.chat_inline_image_messages = Number($('#chat_inline_image_messages').val());
+        $('#chat_inline_image_messages_counter').val(power_user.chat_inline_image_messages);
+        saveSettingsDebounced();
+    });
+
+    $('#chat_inline_image_max_dimension').on('input', function () {
+        power_user.chat_inline_image_max_dimension = normalizeChatInlineImageMaxDimension($('#chat_inline_image_max_dimension').val());
+        $('#chat_inline_image_max_dimension').val(power_user.chat_inline_image_max_dimension);
+        $('#chat_inline_image_max_dimension_counter').val(power_user.chat_inline_image_max_dimension);
+        saveSettingsDebounced();
+    });
+
+    $('#chat_inline_image_conversion').on('change', function () {
+        power_user.chat_inline_image_conversion = String($('#chat_inline_image_conversion').val() || 'default');
         saveSettingsDebounced();
     });
 
@@ -3391,88 +4505,98 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
+    $('#smooth_streaming_no_think').on('input', function () {
+        power_user.smooth_streaming_no_think = !!$(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
     $('#smooth_streaming_speed').on('input', function () {
         power_user.smooth_streaming_speed = Number($('#smooth_streaming_speed').val());
         saveSettingsDebounced();
     });
 
+    $('#stream_fade_in').on('input', function () {
+        power_user.stream_fade_in = !!$(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
     $('input[name="font_scale"]').on('input', async function (e, data) {
         const applyMode = data?.forced ? 'forced' : 'normal';
-        power_user.font_scale = Number(e.target.value);
+        power_user.font_scale = Number($(this).val());
         $('#font_scale_counter').val(power_user.font_scale);
         applyFontScale(applyMode);
         saveSettingsDebounced();
     });
 
     $('input[name="blur_strength"]').on('input', async function (e) {
-        power_user.blur_strength = Number(e.target.value);
+        power_user.blur_strength = Number($(this).val());
         $('#blur_strength_counter').val(power_user.blur_strength);
         applyBlurStrength();
         saveSettingsDebounced();
     });
 
     $('input[name="shadow_width"]').on('input', async function (e) {
-        power_user.shadow_width = Number(e.target.value);
+        power_user.shadow_width = Number($(this).val());
         $('#shadow_width_counter').val(power_user.shadow_width);
         applyShadowWidth();
         saveSettingsDebounced();
     });
 
-    $('#main-text-color-picker').on('change', (evt) => {
+    $('#main-text-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.main_text_color = evt.detail.rgba;
         applyThemeColor('main');
         saveSettingsDebounced();
     });
 
-    $('#italics-color-picker').on('change', (evt) => {
+    $('#italics-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.italics_text_color = evt.detail.rgba;
         applyThemeColor('italics');
         saveSettingsDebounced();
     });
 
-    $('#underline-color-picker').on('change', (evt) => {
+    $('#underline-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.underline_text_color = evt.detail.rgba;
         applyThemeColor('underline');
         saveSettingsDebounced();
     });
 
-    $('#quote-color-picker').on('change', (evt) => {
+    $('#quote-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.quote_text_color = evt.detail.rgba;
         applyThemeColor('quote');
         saveSettingsDebounced();
     });
 
-    $('#blur-tint-color-picker').on('change', (evt) => {
+    $('#blur-tint-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.blur_tint_color = evt.detail.rgba;
         applyThemeColor('blurTint');
         saveSettingsDebounced();
     });
 
-    $('#chat-tint-color-picker').on('change', (evt) => {
+    $('#chat-tint-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.chat_tint_color = evt.detail.rgba;
         applyThemeColor('chatTint');
         saveSettingsDebounced();
     });
 
-    $('#user-mes-blur-tint-color-picker').on('change', (evt) => {
+    $('#user-mes-blur-tint-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.user_mes_blur_tint_color = evt.detail.rgba;
         applyThemeColor('userMesBlurTint');
         saveSettingsDebounced();
     });
 
-    $('#bot-mes-blur-tint-color-picker').on('change', (evt) => {
+    $('#bot-mes-blur-tint-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.bot_mes_blur_tint_color = evt.detail.rgba;
         applyThemeColor('botMesBlurTint');
         saveSettingsDebounced();
     });
 
-    $('#shadow-color-picker').on('change', (evt) => {
+    $('#shadow-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.shadow_color = evt.detail.rgba;
         applyThemeColor('shadow');
         saveSettingsDebounced();
     });
 
-    $('#border-color-picker').on('change', (evt) => {
+    $('#border-color-picker').on('change', (/** @type {ColorPickerEvent} */ evt) => {
         power_user.border_color = evt.detail.rgba;
         applyThemeColor('border');
         saveSettingsDebounced();
@@ -3672,6 +4796,13 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
+    $('#messageCostEnabled').on('input', function () {
+        const value = !!$(this).prop('checked');
+        power_user.message_cost_enabled = value;
+        switchMessageCost();
+        saveSettingsDebounced();
+    });
+
     $('#expandMessageActions').on('input', function () {
         const value = !!$(this).prop('checked');
         power_user.expand_message_actions = value;
@@ -3796,7 +4927,8 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
-    $('#spoiler_free_desc_button').on('click', function () {
+    $('#spoiler_free_desc_button').on('click', function (e) {
+        e.stopPropagation();
         peekSpoilerMode();
         $(this).toggleClass('fa-eye fa-eye-slash');
     });
@@ -3806,7 +4938,7 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
-    $('#custom_stopping_strings_macro').change(function () {
+    $('#custom_stopping_strings_macro').on('change', function () {
         power_user.custom_stopping_strings_macro = !!$(this).prop('checked');
         saveSettingsDebounced();
     });
@@ -3835,6 +4967,28 @@ $(document).ready(() => {
         power_user.encode_tags = !!$(this).prop('checked');
         await reloadCurrentChat();
         saveSettingsDebounced();
+    });
+
+    $('#experimental_macro_engine').on('input', function () {
+        power_user.experimental_macro_engine = !!$(this).prop('checked');
+        saveSettingsDebounced();
+
+        // Check if the app is ready before showing the toast
+        if (!settingsReady) {
+            return;
+        }
+
+        eventSource.once(event_types.SETTINGS_UPDATED, function () {
+            toastr.warning(
+                t`Click here to reload.`,
+                t`Toggling the Experimental Macro Engine requires a reload.`,
+                {
+                    onclick: () => window.location.reload(),
+                    timeOut: 10000,
+                    preventDuplicates: true,
+                },
+            );
+        });
     });
 
     $('#disable_group_trimming').on('input', function () {
@@ -3871,8 +5025,18 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
+    $('#stscript_autocomplete_state').on('input', function () {
+        power_user.stscript.autocomplete.state = Number($(this).val());
+        saveSettingsDebounced();
+    });
+
     $('#stscript_autocomplete_autoHide').on('input', function () {
         power_user.stscript.autocomplete.autoHide = !!$(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
+    $('#stscript_autocomplete_showInAllMacroFields').on('input', function () {
+        power_user.stscript.autocomplete.showInAllMacroFields = !!$(this).prop('checked');
         saveSettingsDebounced();
     });
 
@@ -3945,9 +5109,56 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
+    $('#llamacpp_jspace_analyzer').on('input', function () {
+        power_user.llamacpp_jspace_analyzer = !!$(this).prop('checked');
+        switchLlamacppJSpaceAnalyzer();
+        saveSettingsDebounced();
+    });
+
     $('#reduced_motion').on('input', function () {
         power_user.reduced_motion = !!$(this).prop('checked');
         switchReducedMotion();
+        saveSettingsDebounced();
+    });
+
+    $('#chat_workspace_tabs_enabled').on('input', async function () {
+        if (workspaceTabsTogglePending) {
+            $(this).prop('checked', power_user.chat_workspace_tabs_enabled);
+            return;
+        }
+
+        const enabled = !!$(this).prop('checked');
+        if (enabled) {
+            power_user.chat_workspace_tabs_enabled = true;
+            switchChatWorkspaceTabs();
+            saveSettingsDebounced();
+            return;
+        }
+
+        workspaceTabsTogglePending = true;
+        $(this).prop('checked', true);
+        try {
+            if (getChatWorkspaceTabCount() > 1) {
+                const confirmed = await callGenericPopup(
+                    t`Disable chat tabs and close all other open chats? Unsaved drafts in those chats will be discarded. Chat history will not be deleted.`,
+                    POPUP_TYPE.CONFIRM,
+                );
+                if (!confirmed) return;
+            }
+
+            if (!await requestWorkspaceTabsDisable()) return;
+            power_user.chat_workspace_tabs_enabled = false;
+            switchChatWorkspaceTabs();
+            saveSettingsDebounced();
+        } finally {
+            workspaceTabsTogglePending = false;
+            $('#chat_workspace_tabs_enabled').prop('checked', power_user.chat_workspace_tabs_enabled);
+        }
+    });
+
+    $('#left_tab_animation_speed').on('change', function () {
+        const speed = String($(this).val());
+        power_user.left_tab_animation_speed = ['fast', 'medium', 'slow', 'instant'].includes(speed) ? speed : 'medium';
         saveSettingsDebounced();
     });
 
@@ -3990,6 +5201,81 @@ $(document).ready(() => {
         saveSettingsDebounced();
     });
 
+    $('#layout_plus_plus').on('input', function () {
+        setLayoutPlusPlusForViewport(!!$(this).prop('checked'));
+        switchLayoutPlusPlus();
+        saveSettingsDebounced();
+    });
+
+    $('#layout_plus_plus_panel_widths_reset').on('click', function () {
+        resetLayoutPlusPlusPanelWidths();
+        saveSettingsDebounced();
+    });
+
+    $('#hide_tool_messages').on('input', function () {
+        power_user.hide_tool_messages = !!$(this).prop('checked');
+        $('body').toggleClass('hide-tool-messages', power_user.hide_tool_messages);
+        saveSettingsDebounced();
+    });
+
+    $('#auto_list_directory_context').on('input', function () {
+        power_user.auto_list_directory_context = !!$(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
+    $('#enable_dangerous_tools').on('input', function () {
+        power_user.enable_dangerous_tools = !!$(this).prop('checked');
+        eventSource.emit(event_types.DANGEROUS_TOOLS_TOGGLED);
+        saveSettingsDebounced();
+    });
+
+    $('#enable_image_generation').on('input', function () {
+        power_user.enable_image_generation = !!$(this).prop('checked');
+        eventSource.emit(event_types.IMAGE_GENERATION_TOGGLED);
+        saveSettingsDebounced();
+    });
+
+    $('#sd_tool_url').on('input', function () {
+        power_user.sd_tool_url = String($(this).val() ?? '').trim();
+        eventSource.emit(event_types.IMAGE_GENERATION_TOGGLED);
+        saveSettingsDebounced();
+    });
+
+    $('#enable_browser_tools').on('input', function () {
+        power_user.enable_browser_tools = !!$(this).prop('checked');
+        eventSource.emit(event_types.BROWSER_TOOLS_TOGGLED);
+        saveSettingsDebounced();
+    });
+
+    $('#tool_click_to_execute').on('input', function () {
+        power_user.tool_click_to_execute = !!$(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
+    $('#tool_bypass_mcp_mutable_warning').on('input', function () {
+        power_user.tool_bypass_mcp_mutable_warning = !!$(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
+    $('#tool_auto_continue').on('input', function () {
+        power_user.tool_auto_continue = !!$(this).prop('checked');
+        saveSettingsDebounced();
+    });
+
+    $('#tool_output_truncation_limit').on('input', function () {
+        const value = Math.min(Math.max(Number($(this).val()) || 0, 0), 65536);
+        power_user.tool_output_truncation_limit = value;
+        $('#tool_output_truncation_limit_counter').val(value);
+        saveSettingsDebounced();
+    });
+
+    $('#tool_max_stop_sequences').on('input', function () {
+        const value = Math.min(Math.max(Math.trunc(Number($(this).val()) || 0), 0), 64);
+        power_user.tool_max_stop_sequences = value;
+        $('#tool_max_stop_sequences_counter').val(value);
+        saveSettingsDebounced();
+    });
+
     $('#ui_preset_import_button').on('click', function () {
         $('#ui_preset_import_file').trigger('click');
     });
@@ -4012,6 +5298,19 @@ $(document).ready(() => {
 
     $('#ui_preset_export_button').on('click', async function () {
         await exportTheme();
+    });
+
+    $('#media_display').on('input', async function () {
+        power_user.media_display = $(this).val().toString();
+        saveSettingsDebounced();
+        if (isMediaDisplayReloadNeeded()) {
+            await reloadCurrentChat();
+        }
+    });
+
+    $('#image_overswipe').on('input', function () {
+        power_user.image_overswipe = $(this).val().toString();
+        saveSettingsDebounced();
     });
 
     $(document).on('click', '#debug_table [data-debug-function]', function () {
@@ -4072,6 +5371,15 @@ $(document).ready(() => {
         name: 'del',
         callback: doDelMode,
         aliases: ['delete', 'delmode'],
+        namedArgumentList: [
+            SlashCommandNamedArgument.fromProps({
+                name: 'toolcalls',
+                description: 'also delete associated tool-call messages',
+                typeList: [ARGUMENT_TYPE.BOOLEAN],
+                defaultValue: 'true',
+                enumList: commonEnumProviders.boolean('trueFalse')(),
+            }),
+        ],
         unnamedArgumentList: [
             new SlashCommandArgument(
                 'optional number', [ARGUMENT_TYPE.NUMBER], false,
@@ -4084,6 +5392,15 @@ $(document).ready(() => {
         name: 'cut',
         callback: doMesCut,
         returns: 'the text of cut messages separated by a newline',
+        namedArgumentList: [
+            SlashCommandNamedArgument.fromProps({
+                name: 'toolcalls',
+                description: 'also delete associated tool-call messages',
+                typeList: [ARGUMENT_TYPE.BOOLEAN],
+                defaultValue: 'true',
+                enumList: commonEnumProviders.boolean('trueFalse')(),
+            }),
+        ],
         unnamedArgumentList: [
             SlashCommandArgument.fromProps({
                 description: 'number or range',
@@ -4120,7 +5437,27 @@ $(document).ready(() => {
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name: 'bgcol',
         callback: setAvgBG,
-        helpString: '– WIP test of auto-bg avg coloring',
+        namedArgumentList: [
+            SlashCommandNamedArgument.fromProps({
+                name: 'force',
+                description: 'force generation even if a theme with the same name already exists',
+                typeList: [ARGUMENT_TYPE.BOOLEAN],
+                defaultValue: 'false',
+                enumList: commonEnumProviders.boolean('trueFalse')(),
+            }),
+            SlashCommandNamedArgument.fromProps({
+                name: 'name',
+                description: 'override the generated theme name',
+                typeList: [ARGUMENT_TYPE.STRING],
+            }),
+            SlashCommandNamedArgument.fromProps({
+                name: 'bg',
+                description: 'background image filename to use instead of the current one',
+                typeList: [ARGUMENT_TYPE.STRING],
+                enumProvider: commonEnumProviders.backgrounds,
+            }),
+        ],
+        helpString: 'Generates a new theme based on a dominant color of the specified background image. Saves as "bgcol - background name".',
     }));
     SlashCommandParser.addCommandObject(SlashCommand.fromProps({
         name: 'theme',

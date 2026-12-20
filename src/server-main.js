@@ -1,34 +1,25 @@
 // native node modules
+import fs from 'node:fs';
 import path from 'node:path';
 import util from 'node:util';
 import net from 'node:net';
 import dns from 'node:dns';
 import process from 'node:process';
+import http from 'node:http';
+import https from 'node:https';
 
 import cors from 'cors';
 import { csrfSync } from 'csrf-sync';
 import express from 'express';
 import compression from 'compression';
 import cookieSession from 'cookie-session';
-import multer from 'multer';
 import responseTime from 'response-time';
 import helmet from 'helmet';
 import bodyParser from 'body-parser';
-import open from 'open';
 
 // local library imports
 import './fetch-patch.js';
 import { serverDirectory } from './server-directory.js';
-
-console.log(`Node version: ${process.version}. Running in ${process.env.NODE_ENV} environment. Server directory: ${serverDirectory}`);
-
-// Work around a node v20.0.0, v20.1.0, and v20.2.0 bug. The issue was fixed in v20.3.0.
-// https://github.com/nodejs/node/issues/47822#issuecomment-1564708870
-// Safe to remove once support for Node v20 is dropped.
-if (process.versions && process.versions.node && process.versions.node.match(/20\.[0-2]\.0/)) {
-    // @ts-ignore
-    if (net.setDefaultAutoSelectFamily) net.setDefaultAutoSelectFamily(false);
-}
 
 import { serverEvents, EVENT_NAMES } from './server-events.js';
 import { loadPlugins } from './plugin-loader.js';
@@ -47,16 +38,19 @@ import {
     getSessionCookieAge,
     verifySecuritySettings,
     loginPageMiddleware,
+    migratePublicOverrides,
 } from './users.js';
 
 import getWebpackServeMiddleware from './middleware/webpack-serve.js';
 import basicAuthMiddleware from './middleware/basicAuth.js';
-import getWhitelistMiddleware from './middleware/whitelist.js';
 import accessLoggerMiddleware, { getAccessLogPath, migrateAccessLog } from './middleware/accessLogWriter.js';
 import multerMonkeyPatch from './middleware/multerMonkeyPatch.js';
 import initRequestProxy from './request-proxy.js';
-import getCacheBusterMiddleware from './middleware/cacheBuster.js';
+import initPrivateRequestFilter from './private-request-filter.js';
+import cacheBuster from './middleware/cacheBuster.js';
 import corsProxyMiddleware from './middleware/corsProxy.js';
+import hostWhitelistMiddleware from './middleware/hostWhitelist.js';
+import userCssMiddleware from './middleware/userCss.js';
 import {
     getVersion,
     color,
@@ -65,41 +59,115 @@ import {
     safeReadFileSync,
     setupLogLevel,
     setWindowTitle,
+    getConfigValue,
 } from './util.js';
-import { UPLOADS_DIRECTORY } from './constants.js';
-import { ensureThumbnailCache } from './endpoints/thumbnails.js';
 
 // Routers
 import { router as usersPublicRouter } from './endpoints/users-public.js';
+import { publicRouter as thumbnailPublicRouter } from './endpoints/thumbnails.js';
 import { init as statsInit, onExit as statsOnExit } from './endpoints/stats.js';
 import { checkForNewContent } from './endpoints/content-manager.js';
 import { init as settingsInit } from './endpoints/settings.js';
-import { redirectDeprecatedEndpoints, ServerStartup, setupPrivateEndpoints } from './server-startup.js';
+import { syncBackgroundsMetadata } from './endpoints/backgrounds-manager.js';
+import { redirectDeprecatedEndpoints, ServerStartup, setupPrivateEndpoints, warmDeferredRouters } from './server-startup.js';
+import { getChatWorkspaceRootDocument } from './endpoints/chat-workspace.js';
 import { diskCache } from './endpoints/characters.js';
+import { migrateFlatSecrets } from './endpoints/secrets.js';
+import { migrateGroupChatsMetadataFormat } from './endpoints/groups.js';
+
+// Work around a node v20.0.0, v20.1.0, and v20.2.0 bug. The issue was fixed in v20.3.0.
+// https://github.com/nodejs/node/issues/47822#issuecomment-1564708870
+// Safe to remove once support for Node v20 is dropped.
+if (process.versions && process.versions.node && process.versions.node.match(/20\.[0-2]\.0/)) {
+    // @ts-ignore
+    if (net.setDefaultAutoSelectFamily) net.setDefaultAutoSelectFamily(false);
+}
 
 // Unrestrict console logs display limit
 util.inspect.defaultOptions.maxArrayLength = null;
 util.inspect.defaultOptions.maxStringLength = null;
 util.inspect.defaultOptions.depth = 4;
 
+/** @type {import('./command-line.js').CommandLineArguments} */
 const cliArgs = globalThis.COMMAND_LINE_ARGS;
+
+const serverStartTime = globalThis.SERVER_START_TIME ?? performance.now();
+const startupSlowThresholdMs = 10_000;
+const startupPhaseTimings = globalThis.STARTUP_TIMING_ENABLED ? [] : null;
+
+function recordStartupPhase(name, phaseStart, phaseEnd, cpuMs, status) {
+    startupPhaseTimings?.push({
+        name,
+        status,
+        startMs: Math.round(phaseStart - serverStartTime),
+        wallMs: Math.round(phaseEnd - phaseStart),
+        cpuMs,
+    });
+}
+
+/**
+ * Emits one compact profile once the server has bound its HTTP port.
+ * Detailed phase rows are reserved for unusually slow startups.
+ */
+function reportStartupProfile(result) {
+    if (!startupPhaseTimings) return result;
+
+    globalThis.STARTUP_TIMING_COMPLETE = true;
+    const totalMs = Math.round(performance.now() - serverStartTime);
+    const isSlow = totalMs > startupSlowThresholdMs;
+    const status = isSlow ? 'SLOW' : 'Healthy';
+    console.log(`[startup] ${status} profile through HTTP bind: ${totalMs}ms internal wall (threshold ${startupSlowThresholdMs}ms)`);
+
+    if (isSlow) {
+        for (const phase of startupPhaseTimings) {
+            console.log(`[startup]   ${phase.status}: ${phase.name} (start +${phase.startMs}ms, ${phase.wallMs}ms wall, ${phase.cpuMs}ms CPU)`);
+        }
+    }
+    return result;
+}
+
+/**
+ * Runs and times one server startup phase.
+ * @template T
+ * @param {string} name Human-readable phase name.
+ * @param {() => T | Promise<T>} task Startup work to run.
+ * @returns {Promise<T>} The task result.
+ */
+async function timeStartupPhase(name, task) {
+    if (!globalThis.STARTUP_TIMING_ENABLED) {
+        return await task();
+    }
+
+    const phaseStart = performance.now();
+    const cpuStart = process.cpuUsage();
+    const elapsed = () => Math.round(performance.now() - serverStartTime);
+    console.log(`[startup +${elapsed()}ms] Starting: ${name}`);
+    try {
+        const result = await task();
+        const phaseEnd = performance.now();
+        const cpu = process.cpuUsage(cpuStart);
+        const cpuMs = Math.round((cpu.user + cpu.system) / 1000);
+        recordStartupPhase(name, phaseStart, phaseEnd, cpuMs, 'Finished');
+        console.log(`[startup +${Math.round(phaseEnd - serverStartTime)}ms] Finished: ${name} (${Math.round(phaseEnd - phaseStart)}ms wall, ${cpuMs}ms CPU)`);
+        return result;
+    } catch (error) {
+        const phaseEnd = performance.now();
+        const cpu = process.cpuUsage(cpuStart);
+        const cpuMs = Math.round((cpu.user + cpu.system) / 1000);
+        recordStartupPhase(name, phaseStart, phaseEnd, cpuMs, 'Failed');
+        console.error(`[startup +${Math.round(phaseEnd - serverStartTime)}ms] Failed: ${name} (${Math.round(phaseEnd - phaseStart)}ms wall, ${cpuMs}ms CPU)`, error);
+        throw error;
+    }
+}
 
 if (!cliArgs.enableIPv6 && !cliArgs.enableIPv4) {
     console.error('error: You can\'t disable all internet protocols: at least IPv6 or IPv4 must be enabled.');
     process.exit(1);
 }
 
-try {
-    if (cliArgs.dnsPreferIPv6) {
-        dns.setDefaultResultOrder('ipv6first');
-        console.log('Preferring IPv6 for DNS resolution');
-    } else {
-        dns.setDefaultResultOrder('ipv4first');
-        console.log('Preferring IPv4 for DNS resolution');
-    }
-} catch (error) {
-    console.warn('Failed to set DNS resolution order. Possibly unsupported in this Node version.');
-}
+// Set keep-alive preference for all HTTP/HTTPS requests.
+http.globalAgent = new http.Agent({ keepAlive: cliArgs.enableKeepAlive });
+https.globalAgent = new https.Agent({ keepAlive: cliArgs.enableKeepAlive });
 
 const app = express();
 app.use(helmet({
@@ -108,38 +176,53 @@ app.use(helmet({
 app.use(compression());
 app.use(responseTime());
 
-app.use(bodyParser.json({ limit: '200mb' }));
-app.use(bodyParser.urlencoded({ extended: true, limit: '200mb' }));
+app.use(bodyParser.json({ limit: '500mb' }));
+app.use(bodyParser.urlencoded({ extended: true, limit: '500mb' }));
 
 // CORS Settings //
-const CORS = cors({
-    origin: 'null',
-    methods: ['OPTIONS'],
-});
+const corsEnabled = getConfigValue('cors.enabled', true, 'boolean');
+if (corsEnabled) {
+    const corsOrigin = getConfigValue('cors.origin', 'null');
+    const corsMethods = getConfigValue('cors.methods', ['OPTIONS']);
+    const corsAllowedHeaders = getConfigValue('cors.allowedHeaders', []);
+    const corsExposedHeaders = getConfigValue('cors.exposedHeaders', []);
+    const corsCredentials = getConfigValue('cors.credentials', false, 'boolean');
+    const corsMaxAge = getConfigValue('cors.maxAge', null, 'number');
 
-app.use(CORS);
+    /** @type {cors.CorsOptions} */
+    const corsOptions = {
+        origin: corsOrigin,
+        methods: corsMethods,
+        credentials: corsCredentials,
+    };
+    if (Array.isArray(corsAllowedHeaders) && corsAllowedHeaders.length > 0) {
+        corsOptions.allowedHeaders = corsAllowedHeaders;
+    }
+    if (Array.isArray(corsExposedHeaders) && corsExposedHeaders.length > 0) {
+        corsOptions.exposedHeaders = corsExposedHeaders;
+    }
+    if (corsMaxAge !== null && Number.isInteger(corsMaxAge)) {
+        corsOptions.maxAge = corsMaxAge;
+    }
+    app.use(cors(corsOptions));
+}
 
 if (cliArgs.listen && cliArgs.basicAuthMode) {
     app.use(basicAuthMiddleware);
 }
 
 if (cliArgs.whitelistMode) {
-    const whitelistMiddleware = await getWhitelistMiddleware();
+    const whitelistMiddleware = await timeStartupPhase('initialize host whitelist middleware', async () => {
+        const { default: getWhitelistMiddleware } = await import('./middleware/whitelist.js');
+        return getWhitelistMiddleware();
+    });
     app.use(whitelistMiddleware);
 }
 
+app.use(hostWhitelistMiddleware);
+
 if (cliArgs.listen) {
     app.use(accessLoggerMiddleware());
-}
-
-if (cliArgs.enableCorsProxy) {
-    app.use('/proxy/:url(*)', corsProxyMiddleware);
-} else {
-    app.use('/proxy/:url(*)', async (_, res) => {
-        const message = 'CORS proxy is disabled. Enable it in config.yaml or use the --corsProxy flag.';
-        console.log(message);
-        res.status(404).send(message);
-    });
 }
 
 app.use(cookieSession({
@@ -172,6 +255,15 @@ if (!cliArgs.disableCsrf) {
             }
             req.session.csrfToken = token;
         },
+        skipCsrfProtection: (req) => {
+            if (cliArgs.enableCorsProxy && /^\/proxy\//.test(req.path)) {
+                return true;
+            }
+            if (req.method === 'GET' && req.path.startsWith('/thumbnail')) {
+                return true;
+            }
+            return false;
+        },
         size: 32,
     });
 
@@ -197,14 +289,14 @@ if (!cliArgs.disableCsrf) {
 
 // Static files
 // Host index page
-app.get('/', getCacheBusterMiddleware(), (request, response) => {
+app.get('/', cacheBuster.middleware, (request, response) => {
     if (shouldRedirectToLogin(request)) {
         const query = request.url.split('?')[1];
         const redirectUrl = query ? `/login?${query}` : '/login';
         return response.redirect(redirectUrl);
     }
 
-    return response.sendFile('index.html', { root: path.join(serverDirectory, 'public') });
+    return response.sendFile(getChatWorkspaceRootDocument(request), { root: path.join(serverDirectory, 'public') });
 });
 
 // Callback endpoint for OAuth PKCE flows (e.g. OpenRouter)
@@ -224,6 +316,7 @@ app.get('/login', loginPageMiddleware);
 // Host frontend assets
 const webpackMiddleware = getWebpackServeMiddleware();
 app.use(webpackMiddleware);
+app.use(userCssMiddleware);
 app.use(express.static(path.join(serverDirectory, 'public'), {}));
 
 // Public API
@@ -239,9 +332,20 @@ app.post('/api/ping', (request, response) => {
     response.sendStatus(204);
 });
 
+// Host thumbnails
+app.use('/thumbnail', thumbnailPublicRouter);
+
+if (cliArgs.enableCorsProxy) {
+    app.use('/proxy/:url(*)', corsProxyMiddleware);
+} else {
+    app.use('/proxy/:url(*)', async (_, res) => {
+        const message = 'CORS proxy is disabled. Enable it in config.yaml or use the --corsProxy flag.';
+        console.log(message);
+        res.status(404).send(message);
+    });
+}
+
 // File uploads
-const uploadsPath = path.join(cliArgs.dataRoot, UPLOADS_DIRECTORY);
-app.use(multer({ dest: uploadsPath, limits: { fieldSize: 10 * 1024 * 1024 } }).single('avatar'));
 app.use(multerMonkeyPatch);
 
 app.get('/version', async function (_, response) {
@@ -257,13 +361,21 @@ setupPrivateEndpoints(app);
  * @returns {Promise<void>}
  */
 async function preSetupTasks() {
-    const version = await getVersion();
+    // Compilation only depends on the application files and data root. Start it
+    // while the remaining pre-listen work runs, but finish it before binding.
+    const webpackCompilation = timeStartupPhase('compile frontend libraries', () => webpackMiddleware.runWebpackCompiler({ pruneCache: true }));
+    // Attach a handler immediately in case compilation fails before it is awaited.
+    webpackCompilation.catch(() => {});
+
+    const version = await timeStartupPhase('read application version', () => globalThis.STARTUP_VERSION_PROMISE ?? getVersion());
 
     // Print formatted header
     console.log();
     console.log(`SillyTavern ${version.pkgVersion}`);
-    if (version.gitBranch) {
-        console.log(`Running '${version.gitBranch}' (${version.gitRevision}) - ${version.commitDate}`);
+    if (version.gitBranch && version.commitDate) {
+        const date = new Date(version.commitDate);
+        const localDate = date.toLocaleString('en-US', { timeZoneName: 'short' });
+        console.log(`Running '${version.gitBranch}' (${version.gitRevision}) - ${localDate}`);
         if (!version.isLatest && ['staging', 'release'].includes(version.gitBranch)) {
             console.log('INFO: Currently not on the latest commit.');
             console.log('      Run \'git pull\' to update. If you have any merge conflicts, run \'git reset --hard\' and \'git pull\' to reset your branch.');
@@ -271,18 +383,31 @@ async function preSetupTasks() {
     }
     console.log();
 
-    const directories = await getUserDirectoriesList();
-    await checkForNewContent(directories);
-    await ensureThumbnailCache(directories);
-    await diskCache.verify(directories);
-    cleanUploads();
-    migrateAccessLog();
+    const directories = await timeStartupPhase('list user directories', getUserDirectoriesList);
+    await timeStartupPhase('migrate group chat metadata', () => migrateGroupChatsMetadataFormat(directories));
+    await timeStartupPhase('check bundled content', () => checkForNewContent(directories));
 
-    await settingsInit();
-    await statsInit();
+    await timeStartupPhase('migrate secrets', () => migrateFlatSecrets(directories));
+    await timeStartupPhase('clean temporary uploads', cleanUploads);
+    await timeStartupPhase('migrate access log', migrateAccessLog);
+
+    // These tasks touch separate files. Overlap their I/O, but finish all of
+    // them before plugins load or requests can reach the server.
+    await Promise.all([
+        ...directories.map(async userDirectories => {
+            try {
+                await timeStartupPhase(`sync background metadata (${userDirectories.root})`, () => syncBackgroundsMetadata(userDirectories));
+            } catch (error) {
+                console.error(`Failed to sync background metadata for user at ${userDirectories.root}:`, error);
+            }
+        }),
+        timeStartupPhase('verify character disk cache', () => diskCache.verify(directories)),
+        timeStartupPhase('initialize settings', settingsInit),
+        timeStartupPhase('initialize statistics', statsInit),
+    ]);
 
     const pluginsDirectory = path.join(serverDirectory, 'plugins');
-    const cleanupPlugins = await loadPlugins(app, pluginsDirectory);
+    const cleanupPlugins = await timeStartupPhase('update and load server plugins', () => loadPlugins(app, pluginsDirectory));
     const consoleTitle = process.title;
 
     let isExiting = false;
@@ -290,6 +415,7 @@ async function preSetupTasks() {
         if (isExiting) return;
         isExiting = true;
         await statsOnExit();
+        await webpackMiddleware.waitForWebpackClose();
         if (typeof cleanupPlugins === 'function') {
             await cleanupPlugins();
         }
@@ -306,29 +432,86 @@ async function preSetupTasks() {
         exitProcess();
     });
 
+    // Add private request filter.
+    const requestFilterOptions = {
+        listen: cliArgs.listen,
+        enabled: !!getConfigValue('privateAddressWhitelist.enabled', false, 'boolean'),
+        privateAddressWhitelist: getConfigValue('privateAddressWhitelist.allowedRanges', ['127.0.0.0/8', '::1/128']),
+        logBlocked: !!getConfigValue('privateAddressWhitelist.log.blockedRequests', true, 'boolean'),
+        logAllowed: !!getConfigValue('privateAddressWhitelist.log.allowedRequests', false, 'boolean'),
+        allowUnresolvedHosts: !!getConfigValue('privateAddressWhitelist.allowUnresolvedHosts', false, 'boolean'),
+        enableKeepAlive: cliArgs.enableKeepAlive,
+        requestProxyEnabled: !!cliArgs.requestProxyEnabled,
+    };
+    initPrivateRequestFilter(requestFilterOptions);
+
     // Add request proxy.
-    initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass });
+    initRequestProxy({ enabled: cliArgs.requestProxyEnabled, url: cliArgs.requestProxyUrl, bypass: cliArgs.requestProxyBypass, enableKeepAlive: cliArgs.enableKeepAlive, privateRequestFilterEnabled: requestFilterOptions.enabled });
 
     // Wait for frontend libs to compile
-    await webpackMiddleware.runWebpackCompiler();
+    await webpackCompilation;
 }
 
 /**
  * Tasks that need to be run after the server starts listening.
- * @param {import('./server-startup.js').ServerStartupResult} result The result of the server startup
+ * @param {import('./server-listen.js').ServerStartupResult} result The result of the server startup
  * @returns {Promise<void>}
  */
 async function postSetupTasks(result) {
-    const autorunHostname = await cliArgs.getAutorunHostname(result);
-    const autorunUrl = cliArgs.getAutorunUrl(autorunHostname);
+    const browserLaunchHostname = await cliArgs.getBrowserLaunchHostname(result);
+    const browserLaunchUrl = cliArgs.getBrowserLaunchUrl(browserLaunchHostname);
+    const browserLaunchApp = String(getConfigValue('browserLaunch.browser', 'default') ?? '');
 
-    if (cliArgs.autorun) {
+    if (cliArgs.browserLaunchEnabled) {
         try {
-            console.log('Launching in a browser...');
-            await open(autorunUrl.toString());
+            // TODO: This should be converted to a regular import when support for Node 18 is dropped
+            const openModule = await import('open');
+            const { default: open, apps } = openModule;
+
+            function getBrowsers() {
+                const isAndroid = process.platform === 'android';
+                if (isAndroid) {
+                    return {};
+                }
+                return {
+                    'firefox': apps.firefox,
+                    'chrome': apps.chrome,
+                    'edge': apps.edge,
+                    'brave': apps.brave,
+                };
+            }
+
+            const validBrowsers = getBrowsers();
+            const appName = validBrowsers[browserLaunchApp.trim().toLowerCase()];
+            const openOptions = appName ? { app: { name: appName } } : {};
+
+            console.log(`Launching in a browser: ${browserLaunchApp}...`);
+            await open(browserLaunchUrl.toString(), openOptions);
         } catch (error) {
-            console.error('Failed to launch the browser. Open the URL manually.');
+            console.error('Failed to launch the browser. Open the URL manually.', error);
         }
+    }
+
+    if (cliArgs.heartbeatInterval > 0) {
+        // Convert seconds to milliseconds for the timer
+        const intervalMs = cliArgs.heartbeatInterval * 1000;
+        const heartbeatPath = path.join(globalThis.DATA_ROOT, 'heartbeat.json');
+
+        console.log(`Heartbeat enabled. Updating ${color.green(heartbeatPath)} every ${cliArgs.heartbeatInterval} seconds`);
+
+        const writeHeartbeat = () => {
+            try {
+                fs.writeFileSync(heartbeatPath, JSON.stringify({ timestamp: Date.now() }));
+            } catch (err) {
+                console.error(`Failed to write heartbeat file at ${color.green(heartbeatPath)}:`, err.message);
+            }
+        };
+
+        // Write immediately
+        writeHeartbeat();
+
+        // Loop using the converted milliseconds
+        setInterval(writeHeartbeat, intervalMs).unref();
     }
 
     setWindowTitle('SillyTavern WebServer');
@@ -347,7 +530,7 @@ async function postSetupTasks(result) {
         );
     }
 
-    const goToLog = 'Go to: ' + color.blue(autorunUrl) + ' to open SillyTavern';
+    const goToLog = `Go to: ${color.blue(browserLaunchUrl)} to open SillyTavern`;
     const plainGoToLog = removeColorFormatting(goToLog);
 
     console.log(logListen);
@@ -361,26 +544,50 @@ async function postSetupTasks(result) {
     console.log('\n' + getSeparator(plainGoToLog.length) + '\n');
 
     setupLogLevel();
-    serverEvents.emit(EVENT_NAMES.SERVER_STARTED, { url: autorunUrl });
+    serverEvents.emit(EVENT_NAMES.SERVER_STARTED, { url: browserLaunchUrl });
 }
 
 /**
  * Registers a not-found error response if a not-found error page exists. Should only be called after all other middlewares have been registered.
  */
 function apply404Middleware() {
-    const notFoundWebpage = safeReadFileSync(path.join(serverDirectory, 'public/error/url-not-found.html')) ?? '';
+    const notFoundWebpage = safeReadFileSync(path.join(globalThis.DATA_ROOT, '_errors', 'url-not-found.html')) ?? '';
     app.use((req, res) => {
         res.status(404).send(notFoundWebpage);
     });
 }
 
+/**
+ * Sets the DNS resolution order based on the command line arguments.
+ */
+function setDnsResolutionOrder() {
+    try {
+        if (cliArgs.dnsPreferIPv6) {
+            dns.setDefaultResultOrder('ipv6first');
+            console.log('Preferring IPv6 for DNS resolution');
+        } else {
+            dns.setDefaultResultOrder('ipv4first');
+            console.log('Preferring IPv4 for DNS resolution');
+        }
+    } catch (error) {
+        console.warn('Failed to set DNS resolution order. Possibly unsupported in this Node version.');
+    }
+}
+
 // User storage module needs to be initialized before starting the server
-initUserStorage(globalThis.DATA_ROOT)
-    .then(ensurePublicDirectoriesExist)
-    .then(migrateUserData)
-    .then(migrateSystemPrompts)
-    .then(verifySecuritySettings)
-    .then(preSetupTasks)
-    .then(apply404Middleware)
-    .then(() => new ServerStartup(app, cliArgs).start())
-    .then(postSetupTasks);
+timeStartupPhase('initialize user storage', () => initUserStorage(globalThis.DATA_ROOT))
+    .then(() => timeStartupPhase('configure DNS resolution', setDnsResolutionOrder))
+    .then(() => timeStartupPhase('ensure public directories exist', ensurePublicDirectoriesExist))
+    .then(() => timeStartupPhase('migrate legacy user data', migrateUserData))
+    .then(() => timeStartupPhase('migrate system prompts', migrateSystemPrompts))
+    .then(() => timeStartupPhase('migrate public overrides', migratePublicOverrides))
+    .then(() => timeStartupPhase('verify security settings', verifySecuritySettings))
+    .then(() => timeStartupPhase('run pre-listen setup', preSetupTasks))
+    .then(() => timeStartupPhase('install 404 middleware', apply404Middleware))
+    .then(() => timeStartupPhase('bind HTTP server', () => new ServerStartup(app, cliArgs).start()))
+    .then(result => {
+        process.send?.({ type: 'sillytavern:ready' });
+        warmDeferredRouters();
+        return reportStartupProfile(result);
+    })
+    .then(result => timeStartupPhase('run post-listen setup', () => postSetupTasks(result)));

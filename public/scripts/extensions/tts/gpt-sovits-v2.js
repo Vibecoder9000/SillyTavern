@@ -92,10 +92,9 @@ class GptSovitsV2Provider {
         }
 
         // Set initial values from the settings
-        $('#tts_endpoint').val(this.settings.provider_endpoint);
-        $('#text_lang').val(this.settings.text_lang);
-        $('#prompt_lang').val(this.settings.prompt_lang);
-
+        $('#tts_endpoint').val(this.settings.provider_endpoint).on('change', this.onSettingsChange.bind(this));
+        $('#text_lang').val(this.settings.text_lang).on('change', this.onSettingsChange.bind(this));
+        $('#prompt_lang').val(this.settings.prompt_lang).on('change', this.onSettingsChange.bind(this));
 
         await this.checkReady();
 
@@ -108,7 +107,7 @@ class GptSovitsV2Provider {
     }
 
     async onRefreshClick() {
-        return;
+        return await this.checkReady();
     }
 
     //#################//
@@ -116,13 +115,9 @@ class GptSovitsV2Provider {
     //#################//
 
     async getVoice(voiceName) {
-
-
-
         if (this.voices.length == 0) {
             this.voices = await this.fetchTtsVoiceObjects();
         }
-
 
 
         const match = this.voices.filter(
@@ -134,7 +129,6 @@ class GptSovitsV2Provider {
         }
         return match;
     }
-
 
 
     async generateTts(text, voiceId) {
@@ -172,8 +166,6 @@ class GptSovitsV2Provider {
      */
 
 
-
-
     async fetchTtsGeneration(inputText, voiceId, lang = null, forceNoStreaming = false) {
         console.info(`Generating new TTS for voice_id ${voiceId}`);
 
@@ -186,7 +178,7 @@ class GptSovitsV2Provider {
         const params = {
             text: inputText,
             prompt_text: prompt_text,
-            ref_audio_path: './参考音频/' + voiceId + '.wav',
+            ref_audio_path: './reference_audio/' + voiceId + '.wav',
             text_lang: this.settings.text_lang,
             prompt_lang: this.settings.prompt_lang,
             text_split_method: 'cut5',
@@ -214,7 +206,6 @@ class GptSovitsV2Provider {
         }
         return response;
     }
-
 
 
     // Interface not used

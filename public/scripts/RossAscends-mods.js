@@ -1,10 +1,9 @@
-import { DOMPurify, Bowser, slideToggle } from '../lib.js';
+import { DOMPurify, Bowser } from '../lib.js';
 
 import {
     characters,
     online_status,
     main_api,
-    api_server,
     is_send_press,
     max_context,
     saveSettingsDebounced,
@@ -12,36 +11,42 @@ import {
     active_character,
     setActiveGroup,
     setActiveCharacter,
-    getEntitiesList,
+    characterToEntity,
+    groupToEntity,
+    hiddenGroupIds,
     buildAvatarList,
     selectCharacterById,
     eventSource,
     menu_type,
     substituteParams,
     sendTextareaMessage,
-    getSlideToggleOptions,
+    doNavbarIconClick,
+    isSwipingAllowed,
 } from '../script.js';
 
 import {
     power_user,
     send_on_enter_options,
+    sortEntitiesList,
 } from './power-user.js';
 
-import { selected_group, is_group_generating, openGroupById } from './group-chats.js';
+import { groups, selected_group, is_group_generating, openGroupById, isValidImageUrl } from './group-chats.js';
 import { getTagKeyForEntity, applyTagsOnCharacterSelect } from './tags.js';
 import {
     SECRET_KEYS,
     secret_state,
 } from './secrets.js';
 import { debounce, getStringHash, isValidUrl } from './utils.js';
-import { chat_completion_sources, oai_settings } from './openai.js';
+import { chat_completion_sources, oai_settings, POLLINATIONS_ENDPOINT } from './openai.js';
 import { getTokenCountAsync } from './tokenizers.js';
 import { textgen_types, textgenerationwebui_settings as textgen_settings, getTextGenServer } from './textgen-settings.js';
-import { debounce_timeout } from './constants.js';
+import { debounce_timeout, SWIPE_SOURCE } from './constants.js';
+import { isChatWorkspaceChild, isChatWorkspaceInteractionActive } from './chat-workspace-bridge.js';
 
 import { Popup } from './popup.js';
 import { accountStorage } from './util/AccountStorage.js';
 import { getCurrentUserHandle } from './user.js';
+import { kai_settings } from './kai-settings.js';
 
 var RPanelPin = document.getElementById('rm_button_panel_pin');
 var LPanelPin = document.getElementById('lm_button_panel_pin');
@@ -58,32 +63,72 @@ var SelectedCharacterTab = document.getElementById('rm_button_selected_ch');
 
 var connection_made = false;
 var retry_delay = 500;
-let counterNonce = Date.now();
+let counterNonce = 0;
+let fullTokenCountPending = false;
 
 const observerConfig = { childList: true, subtree: true };
-const countTokensDebounced = debounce(RA_CountCharTokens, debounce_timeout.relaxed);
+const pendingTokenCounterIds = new Set();
+const tokenCounterInputIds = new Set(Array.from(document.querySelectorAll('[data-token-counter]'), element => element.dataset.tokenCounter));
+const countTokensDebounced = debounce(countPendingCharacterTokens, debounce_timeout.relaxed);
 const countTokensShortDebounced = debounce(RA_CountCharTokens, debounce_timeout.short);
 const checkStatusDebounced = debounce(RA_checkOnlineStatus, debounce_timeout.short);
 
 const observer = new MutationObserver(function (mutations) {
-    mutations.forEach(function (mutation) {
-        if (!(mutation.target instanceof HTMLElement)) {
-            return;
+    let needsStatusCheck = false;
+    let needsTokenCount = false;
+    /** @type {Set<Element>|null} */
+    let mathScanTargets = null;
+    const chatEl = document.getElementById('chat');
+
+    for (let i = 0; i < mutations.length; i++) {
+        const mutation = mutations[i];
+        const target = mutation.target;
+        if (target.nodeType !== Node.ELEMENT_NODE || !(target instanceof HTMLElement)) {
+            continue;
         }
-        if (mutation.target.classList.contains('online_status_text')) {
-            checkStatusDebounced();
-        } else if (mutation.target.parentNode === SelectedCharacterTab) {
-            countTokensShortDebounced();
-        } else if (mutation.target.classList.contains('mes_text')) {
-            for (const element of mutation.target.getElementsByTagName('math')) {
-                element.childNodes.forEach(function (child) {
-                    if (child.nodeType === Node.TEXT_NODE) {
-                        child.textContent = '';
+        if (target.classList.contains('online_status_text')) {
+            needsStatusCheck = true;
+        } else if (target.parentNode === SelectedCharacterTab) {
+            needsTokenCount = true;
+        } else if (mutation.addedNodes.length > 0 && chatEl) {
+            if (target === chatEl) {
+                for (let j = 0; j < mutation.addedNodes.length; j++) {
+                    const addedNode = mutation.addedNodes[j];
+                    if (addedNode.nodeType === Node.ELEMENT_NODE && addedNode instanceof Element) {
+                        if (!mathScanTargets) {
+                            mathScanTargets = new Set();
+                        }
+                        mathScanTargets.add(addedNode);
                     }
-                });
+                }
+            } else if (target.childElementCount > 0 && chatEl.contains(target)) {
+                if (!mathScanTargets) {
+                    mathScanTargets = new Set();
+                }
+                mathScanTargets.add(target);
             }
         }
-    });
+    }
+
+    if (needsStatusCheck) {
+        checkStatusDebounced();
+    }
+    if (needsTokenCount) {
+        countTokensShortDebounced();
+    }
+    if (mathScanTargets) {
+        for (const scanRoot of mathScanTargets) {
+            const mathElements = scanRoot.getElementsByTagName('math');
+            for (let i = 0; i < mathElements.length; i++) {
+                const children = mathElements[i].childNodes;
+                for (let j = 0; j < children.length; j++) {
+                    if (children[j].nodeType === Node.TEXT_NODE) {
+                        children[j].textContent = '';
+                    }
+                }
+            }
+        }
+    }
 });
 
 observer.observe(document.documentElement, observerConfig);
@@ -100,7 +145,6 @@ observer.observe(document.documentElement, observerConfig);
  * @returns {string} - A human-readable string that represents the time spent generating characters.
  */
 export function humanizeGenTime(total_gen_time) {
-
     //convert time_spent to humanized format of "_ Hours, _ Minutes, _ Seconds" from milliseconds
     let time_spent = total_gen_time || 0;
     time_spent = Math.floor(time_spent / 1000);
@@ -111,12 +155,12 @@ export function humanizeGenTime(total_gen_time) {
     let hours = time_spent % 24;
     time_spent = Math.floor(time_spent / 24);
     let days = time_spent;
-    time_spent = '';
-    if (days > 0) { time_spent += `${days} Days, `; }
-    if (hours > 0) { time_spent += `${hours} Hours, `; }
-    if (minutes > 0) { time_spent += `${minutes} Minutes, `; }
-    time_spent += `${seconds} Seconds`;
-    return time_spent;
+    let result = '';
+    if (days > 0) { result += `${days} Days, `; }
+    if (hours > 0) { result += `${hours} Hours, `; }
+    if (minutes > 0) { result += `${minutes} Minutes, `; }
+    result += `${seconds} Seconds`;
+    return result;
 }
 
 /**
@@ -161,43 +205,37 @@ export function shouldSendOnEnter() {
     }
 }
 
-//RossAscends: Added function to format dates used in files and chat timestamps to a humanized format.
-//Mostly I wanted this to be for file names, but couldn't figure out exactly where the filename save code was as everything seemed to be connected.
-//Does not break old characters/chats, as the code just uses whatever timestamp exists in the chat.
-//New chats made with characters will use this new formatting.
-export function humanizedDateTime() {
-    const now = new Date(Date.now());
+/**
+ * Gets a humanized date time string from a given timestamp.
+ * @param {number} timestamp Timestamp in milliseconds
+ * @returns {string} Humanized date time string in the format `YYYY-MM-DD@HHhMMmSSsMSms`
+ */
+export function humanizedDateTime(timestamp = Date.now()) {
+    const date = new Date(timestamp);
     const dt = {
-        year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate(),
-        hour: now.getHours(), minute: now.getMinutes(), second: now.getSeconds(),
+        year: date.getFullYear(),
+        month: date.getMonth() + 1,
+        day: date.getDate(),
+        hour: date.getHours(),
+        minute: date.getMinutes(),
+        second: date.getSeconds(),
+        millisecond: date.getMilliseconds(),
     };
     for (const key in dt) {
-        dt[key] = dt[key].toString().padStart(2, '0');
+        const padLength = key === 'millisecond' ? 3 : 2;
+        dt[key] = dt[key].toString().padStart(padLength, '0');
     }
-    return `${dt.year}-${dt.month}-${dt.day}@${dt.hour}h${dt.minute}m${dt.second}s`;
+    return `${dt.year}-${dt.month}-${dt.day}@${dt.hour}h${dt.minute}m${dt.second}s${dt.millisecond}ms`;
 }
 
-//this is a common format version to display a timestamp on each chat message
-//returns something like: June 19, 2023 2:20pm
-export function getMessageTimeStamp() {
-    const date = Date.now();
-    const months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-    const d = new Date(date);
-    const month = months[d.getMonth()];
-    const day = d.getDate();
-    const year = d.getFullYear();
-    let hours = d.getHours();
-    const minutes = ('0' + d.getMinutes()).slice(-2);
-    let meridiem = 'am';
-    if (hours >= 12) {
-        meridiem = 'pm';
-        hours -= 12;
-    }
-    if (hours === 0) {
-        hours = 12;
-    }
-    const formattedDate = month + ' ' + day + ', ' + year + ' ' + hours + ':' + minutes + meridiem;
-    return formattedDate;
+/**
+ * Gets a timestamp for messages in ISO 8601 format.
+ * @param {number} timestamp - optional timestamp in milliseconds
+ * @returns {string} ISO 8601 formatted timestamp
+ */
+export function getMessageTimeStamp(timestamp = Date.now()) {
+    const date = new Date(timestamp);
+    return date.toISOString();
 }
 
 
@@ -206,58 +244,104 @@ $('#rm_button_create').on('click', function () {                 //when "+New Ch
     $(SelectedCharacterTab).children('h2').html('');        // empty nav's 3rd panel tab
 });
 //when any input is made to the create/edit character form textareas
-$('#rm_ch_create_block').on('input', function () { countTokensDebounced(); });
+$('#rm_ch_create_block').on('input', queueCharacterTokenCount);
 //when any input is made to the advanced editing popup textareas
-$('#character_popup').on('input', function () { countTokensDebounced(); });
+$('#character_popup').on('input', queueCharacterTokenCount);
+
+/**
+ * Queues a token recount only for an editor input that has a token counter.
+ * @param {JQuery.TriggeredEvent} event Input event.
+ */
+function queueCharacterTokenCount(event) {
+    const inputId = event.target instanceof HTMLElement ? event.target.id : '';
+    if (!inputId || !tokenCounterInputIds.has(inputId)) {
+        return;
+    }
+
+    pendingTokenCounterIds.add(inputId);
+    countTokensDebounced();
+}
+
+/**
+ * Flushes all token-counter inputs changed during the debounce window.
+ */
+function countPendingCharacterTokens() {
+    const inputIds = new Set(pendingTokenCounterIds);
+    pendingTokenCounterIds.clear();
+    return RA_CountCharTokens(inputIds);
+}
+
 //function:
-export async function RA_CountCharTokens() {
-    counterNonce = Date.now();
+/**
+ * Recounts character editor tokens.
+ * @param {Set<string>} [inputIds] Input IDs to update. Omit to perform a full recount.
+ */
+export async function RA_CountCharTokens(inputIds) {
+    counterNonce++;
     const counterNonceLocal = counterNonce;
-    let total_tokens = 0;
-    let permanent_tokens = 0;
+    const tokenCounters = Array.from(document.querySelectorAll('[data-token-counter]'));
+    // A targeted update can arrive before the initial full count has completed.
+    // In that case, fill every counter so the aggregate does not briefly show a partial total.
+    const requiresFullCount = !inputIds
+        || fullTokenCountPending
+        || tokenCounters.some(tokenCounter => !Number.isFinite(Number(tokenCounter.textContent)));
+    const countersToUpdate = requiresFullCount
+        ? tokenCounters
+        : tokenCounters.filter(tokenCounter => inputIds.has(tokenCounter.dataset.tokenCounter));
+    fullTokenCountPending ||= requiresFullCount;
 
-    const tokenCounters = document.querySelectorAll('[data-token-counter]');
-    for (const tokenCounter of tokenCounters) {
-        if (counterNonceLocal !== counterNonce) {
-            return;
-        }
-
+    const updates = await Promise.all(countersToUpdate.map(async tokenCounter => {
         const counter = $(tokenCounter);
         const input = $(document.getElementById(counter.data('token-counter')));
-        const isPermanent = counter.data('token-permanent') === true;
-        const value = String(input.val());
 
         if (input.length === 0) {
-            counter.text('Invalid input reference');
-            continue;
+            return { counter, input, valueHash: null, tokens: null };
         }
 
+        const value = String(input.val());
         if (!value) {
-            input.data('last-value-hash', '');
-            counter.text(0);
-            continue;
+            return { counter, input, valueHash: '', tokens: 0 };
         }
 
         const valueHash = getStringHash(value);
 
         if (input.data('last-value-hash') === valueHash) {
-            total_tokens += Number(counter.text());
-            permanent_tokens += isPermanent ? Number(counter.text()) : 0;
-        } else {
-            // We substitute macro for existing characters, but not for the character being created
-            const valueToCount = menu_type === 'create' ? value : substituteParams(value);
-            const tokens = await getTokenCountAsync(valueToCount);
-
-            if (counterNonceLocal !== counterNonce) {
-                return;
-            }
-
-            counter.text(tokens);
-            total_tokens += tokens;
-            permanent_tokens += isPermanent ? tokens : 0;
-            input.data('last-value-hash', valueHash);
+            return { counter, input, valueHash, tokens: Number(counter.text()) };
         }
+
+        // We substitute macros for existing characters, but not for the character being created.
+        const valueToCount = menu_type === 'create' ? value : substituteParams(value);
+        const tokens = await getTokenCountAsync(valueToCount);
+        return { counter, input, valueHash, tokens };
+    }));
+
+    if (counterNonceLocal !== counterNonce) {
+        return;
     }
+
+    for (const { counter, input, valueHash, tokens } of updates) {
+        if (tokens === null) {
+            counter.text('Invalid input reference');
+            continue;
+        }
+
+        counter.text(tokens);
+        input.data('last-value-hash', valueHash);
+    }
+
+    // Unchanged counters already contain their current value, so totals remain cheap to derive.
+    let total_tokens = 0;
+    let permanent_tokens = 0;
+    for (const tokenCounter of tokenCounters) {
+        const tokens = Number(tokenCounter.textContent);
+        if (!Number.isFinite(tokens)) {
+            continue;
+        }
+
+        total_tokens += tokens;
+        permanent_tokens += tokenCounter.dataset.tokenPermanent === 'true' ? tokens : 0;
+    }
+    fullTokenCountPending = false;
 
     // Warn if total tokens exceeds the limit of half the max context
     const tokenLimit = Math.max(((main_api !== 'openai' ? max_context : oai_settings.openai_max_context) / 2), 1024);
@@ -276,56 +360,94 @@ export async function RA_CountCharTokens() {
  * The character or group is selected (clicked) if it is found.
  */
 async function RA_autoloadchat() {
-    if (document.querySelector('#rm_print_characters_block .character_select') !== null) {
-        // active character is the name, we should look it up in the character list and get the id
-        if (active_character !== null && active_character !== undefined) {
-            const active_character_id = characters.findIndex(x => getTagKeyForEntity(x) === active_character);
-            if (active_character_id !== -1) {
-                await selectCharacterById(active_character_id);
+    // active character is the name, we should look it up in the character list and get the id
+    if (active_character !== null && active_character !== undefined) {
+        const active_character_id = characters.findIndex(x => getTagKeyForEntity(x) === active_character);
+        if (active_character_id !== -1) {
+            await selectCharacterById(active_character_id);
 
-                // Do a little tomfoolery to spoof the tag selector
-                const selectedCharElement = $(`#rm_print_characters_block .character_select[chid="${active_character_id}"]`);
-                applyTagsOnCharacterSelect.call(selectedCharElement);
-            } else {
-                setActiveCharacter(null);
-                saveSettingsDebounced();
-                console.warn(`Currently active character with ID ${active_character} not found. Resetting to no active character.`);
-            }
+            // Do a little tomfoolery to spoof the tag selector
+            const selectedCharElement = $(`#rm_print_characters_block .character_select[chid="${active_character_id}"]`);
+            applyTagsOnCharacterSelect.call(selectedCharElement);
+        } else {
+            setActiveCharacter(null);
+            saveSettingsDebounced();
+            console.warn(`Currently active character with ID ${active_character} not found. Resetting to no active character.`);
         }
+    }
 
-        if (active_group !== null && active_group !== undefined) {
-            if (active_character) {
-                console.warn('Active character and active group are both set. Only active character will be loaded. Resetting active group.');
+    if (active_group !== null && active_group !== undefined) {
+        if (active_character) {
+            console.warn('Active character and active group are both set. Only active character will be loaded. Resetting active group.');
+            setActiveGroup(null);
+            saveSettingsDebounced();
+        } else {
+            const result = await openGroupById(String(active_group));
+            if (!result) {
                 setActiveGroup(null);
                 saveSettingsDebounced();
-            } else {
-                const result = await openGroupById(String(active_group));
-                if (!result) {
-                    setActiveGroup(null);
-                    saveSettingsDebounced();
-                    console.warn(`Currently active group with ID ${active_group} not found. Resetting to no active group.`);
-                }
+                console.warn(`Currently active group with ID ${active_group} not found. Resetting to no active group.`);
             }
         }
-
-        // if the character list hadn't been loaded yet, try again.
-    } else { setTimeout(RA_autoloadchat, 100); }
+    }
 }
 
+/** @type {string|null} */
+let lastHotswapSignature = null;
+
 export async function favsToHotswap() {
-    const entities = getEntitiesList({ doFilter: false });
     const container = $('#right-nav-panel .hotswap');
 
     // Hard limit is required because even if all hotswaps don't fit the screen, their images would still be loaded
     // 25 is roughly calculated as the maximum number of favs that can fit an ultrawide monitor with the default theme
     const FAVS_LIMIT = 25;
-    const favs = entities.filter(x => x.item.fav || x.item.fav == 'true').slice(0, FAVS_LIMIT);
+
+    const favEntities = [];
+    for (let i = 0; i < characters.length; i++) {
+        const c = characters[i];
+        if (c && (c.fav || c.fav == 'true')) {
+            favEntities.push(characterToEntity(c, i));
+        }
+    }
+    for (let i = 0; i < groups.length; i++) {
+        const g = groups[i];
+        if (g && !hiddenGroupIds.has(g.id) && (g.fav || g.fav == 'true')) {
+            favEntities.push(groupToEntity(g));
+        }
+    }
+
+    sortEntitiesList(favEntities, false);
+    const favs = favEntities.slice(0, FAVS_LIMIT);
 
     //helpful instruction message if no characters are favorited
-    if (favs.length == 0) {
-        container.html(`<small><span><i class="fa-solid fa-star"></i>&nbsp;${DOMPurify.sanitize(container.attr('no_favs'))}</span></small>`);
+    if (favs.length === 0) {
+        const noFavsAttr = container.attr('no_favs') ?? '';
+        const emptySignature = `EMPTY:${noFavsAttr}`;
+        if (lastHotswapSignature === emptySignature && container.children().length > 0) {
+            return;
+        }
+        lastHotswapSignature = emptySignature;
+        container.html(`<small><span><i class="fa-solid fa-star"></i>&nbsp;${DOMPurify.sanitize(noFavsAttr)}</span></small>`);
         return;
     }
+
+    const signatureParts = new Array(favs.length);
+    for (let i = 0; i < favs.length; i++) {
+        const entity = favs[i];
+        const item = entity.item;
+        if (entity.type === 'group') {
+            const avatarUrl = typeof item.avatar_url === 'string' ? item.avatar_url : '';
+            const memberKey = !isValidImageUrl(avatarUrl) && Array.isArray(item.members) ? item.members.join(',') : '';
+            signatureParts[i] = `g:${entity.id}:${avatarUrl}:${item.name ?? ''}:${memberKey}`;
+        } else {
+            signatureParts[i] = `c:${entity.id}:${item.avatar ?? ''}:${item.name ?? ''}`;
+        }
+    }
+    const signature = signatureParts.join('|');
+    if (lastHotswapSignature === signature && container.children().length > 0) {
+        return;
+    }
+    lastHotswapSignature = signature;
 
     buildAvatarList(container, favs, { interactable: true, highlightFavs: false });
 }
@@ -371,7 +493,7 @@ function RA_autoconnect(PrevApi) {
     if (online_status === 'no_connection' && power_user.auto_connect) {
         switch (main_api) {
             case 'kobold':
-                if (api_server && isValidUrl(api_server)) {
+                if (kai_settings.api_server && isValidUrl(kai_settings.api_server)) {
                     $('#api_button').trigger('click');
                 }
                 break;
@@ -389,30 +511,41 @@ function RA_autoconnect(PrevApi) {
                     || (textgen_settings.type === textgen_types.FEATHERLESS && secret_state[SECRET_KEYS.FEATHERLESS])
                 ) {
                     $('#api_button_textgenerationwebui').trigger('click');
-                }
-                else if (isValidUrl(getTextGenServer())) {
+                } else if (isValidUrl(getTextGenServer())) {
                     $('#api_button_textgenerationwebui').trigger('click');
                 }
                 break;
             case 'openai':
-                if (((secret_state[SECRET_KEYS.OPENAI] || oai_settings.reverse_proxy) && oai_settings.chat_completion_source == chat_completion_sources.OPENAI)
+                if ((secret_state[SECRET_KEYS.OPENAI_CODEX_OAUTH] && oai_settings.chat_completion_source == chat_completion_sources.OPENAI_CODEX)
+                    || ((secret_state[SECRET_KEYS.OPENAI] || oai_settings.reverse_proxy) && oai_settings.chat_completion_source == chat_completion_sources.OPENAI)
+                    || (secret_state[SECRET_KEYS.OPENAI_RESPONSES] && oai_settings.chat_completion_source == chat_completion_sources.OPENAI_RESPONSES)
                     || ((secret_state[SECRET_KEYS.CLAUDE] || oai_settings.reverse_proxy) && oai_settings.chat_completion_source == chat_completion_sources.CLAUDE)
-                    || ((secret_state[SECRET_KEYS.SCALE] || secret_state[SECRET_KEYS.SCALE_COOKIE]) && oai_settings.chat_completion_source == chat_completion_sources.SCALE)
-                    || (oai_settings.chat_completion_source == chat_completion_sources.WINDOWAI)
                     || (secret_state[SECRET_KEYS.OPENROUTER] && oai_settings.chat_completion_source == chat_completion_sources.OPENROUTER)
                     || (secret_state[SECRET_KEYS.AI21] && oai_settings.chat_completion_source == chat_completion_sources.AI21)
                     || (secret_state[SECRET_KEYS.MAKERSUITE] && oai_settings.chat_completion_source == chat_completion_sources.MAKERSUITE)
-                    || (secret_state[SECRET_KEYS.VERTEXAI] && oai_settings.chat_completion_source == chat_completion_sources.VERTEXAI)
+                    || (secret_state[SECRET_KEYS.VERTEXAI] && oai_settings.chat_completion_source == chat_completion_sources.VERTEXAI && oai_settings.vertexai_auth_mode === 'express')
+                    || (secret_state[SECRET_KEYS.VERTEXAI_SERVICE_ACCOUNT] && oai_settings.chat_completion_source == chat_completion_sources.VERTEXAI && oai_settings.vertexai_auth_mode === 'full')
                     || (secret_state[SECRET_KEYS.MISTRALAI] && oai_settings.chat_completion_source == chat_completion_sources.MISTRALAI)
                     || (secret_state[SECRET_KEYS.COHERE] && oai_settings.chat_completion_source == chat_completion_sources.COHERE)
                     || (secret_state[SECRET_KEYS.PERPLEXITY] && oai_settings.chat_completion_source == chat_completion_sources.PERPLEXITY)
                     || (secret_state[SECRET_KEYS.GROQ] && oai_settings.chat_completion_source == chat_completion_sources.GROQ)
-                    || (secret_state[SECRET_KEYS.ZEROONEAI] && oai_settings.chat_completion_source == chat_completion_sources.ZEROONEAI)
+                    || (secret_state[SECRET_KEYS.CHUTES] && oai_settings.chat_completion_source == chat_completion_sources.CHUTES)
+                    || (secret_state[SECRET_KEYS.SILICONFLOW] && oai_settings.chat_completion_source == chat_completion_sources.SILICONFLOW)
+                    || (secret_state[SECRET_KEYS.ELECTRONHUB] && oai_settings.chat_completion_source == chat_completion_sources.ELECTRONHUB)
                     || (secret_state[SECRET_KEYS.NANOGPT] && oai_settings.chat_completion_source == chat_completion_sources.NANOGPT)
                     || (secret_state[SECRET_KEYS.DEEPSEEK] && oai_settings.chat_completion_source == chat_completion_sources.DEEPSEEK)
                     || (secret_state[SECRET_KEYS.XAI] && oai_settings.chat_completion_source == chat_completion_sources.XAI)
-                    || (oai_settings.chat_completion_source === chat_completion_sources.POLLINATIONS)
+                    || (secret_state[SECRET_KEYS.AIMLAPI] && oai_settings.chat_completion_source == chat_completion_sources.AIMLAPI)
+                    || (secret_state[SECRET_KEYS.MOONSHOT] && oai_settings.chat_completion_source == chat_completion_sources.MOONSHOT)
+                    || (secret_state[SECRET_KEYS.FIREWORKS] && oai_settings.chat_completion_source == chat_completion_sources.FIREWORKS)
+                    || (secret_state[SECRET_KEYS.COMETAPI] && oai_settings.chat_completion_source == chat_completion_sources.COMETAPI)
+                    || (secret_state[SECRET_KEYS.ZAI] && oai_settings.chat_completion_source == chat_completion_sources.ZAI)
+                    || ((secret_state[SECRET_KEYS.POLLINATIONS] || oai_settings.pollinations_endpoint === POLLINATIONS_ENDPOINT.ANONYMOUS) && oai_settings.chat_completion_source === chat_completion_sources.POLLINATIONS)
+                    || (secret_state[SECRET_KEYS.WORKERS_AI] && oai_settings.chat_completion_source == chat_completion_sources.WORKERS_AI)
+                    || (secret_state[SECRET_KEYS.MINIMAX] && oai_settings.chat_completion_source == chat_completion_sources.MINIMAX)
+                    || (isValidUrl(oai_settings.antseed_endpoint) && oai_settings.chat_completion_source == chat_completion_sources.ANTSEED)
                     || (isValidUrl(oai_settings.custom_url) && oai_settings.chat_completion_source == chat_completion_sources.CUSTOM)
+                    || (secret_state[SECRET_KEYS.AZURE_OPENAI] && oai_settings.chat_completion_source == chat_completion_sources.AZURE_OPENAI)
                 ) {
                     $('#api_button_openai').trigger('click');
                 }
@@ -432,19 +565,19 @@ function OpenNavPanels() {
         //auto-open R nav if locked and previously open
         if (accountStorage.getItem('NavLockOn') == 'true' && accountStorage.getItem('NavOpened') == 'true') {
             //console.log("RA -- clicking right nav to open");
-            $('#rightNavDrawerIcon').click();
+            $('#rightNavDrawerIcon').trigger('click');
         }
 
         //auto-open L nav if locked and previously open
         if (accountStorage.getItem('LNavLockOn') == 'true' && accountStorage.getItem('LNavOpened') == 'true') {
             console.debug('RA -- clicking left nav to open');
-            $('#leftNavDrawerIcon').click();
+            $('#leftNavDrawerIcon').trigger('click');
         }
 
         //auto-open WI if locked and previously open
         if (accountStorage.getItem('WINavLockOn') == 'true' && accountStorage.getItem('WINavOpened') == 'true') {
             console.debug('RA -- clicking WI to open');
-            $('#WIDrawerIcon').click();
+            $('#WIDrawerIcon').trigger('click');
         }
     }
 }
@@ -472,238 +605,188 @@ const saveUserInputDebounced = debounce(saveUserInput);
 
 // Make the DIV element draggable:
 
-export function dragElement(elmnt) {
-    var isHeaderBeingDragged = false;
-    var isMouseDown = false;
+/**
+ * Make the given element draggable. This is used for Moving UI.
+ * @param {JQuery} $elmnt - The element to make draggable.
+ */
+export function dragElement($elmnt) {
+    let actionType = null; // "drag" or "resize"
+    let isMouseDown = false;
 
-    var pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
-    var height, width, top, left, right, bottom,
-        maxX, maxY, winHeight, winWidth,
-        topbar, topBarFirstX, topBarLastY;
+    let pos1 = 0, pos2 = 0, pos3 = 0, pos4 = 0;
+    let height, width, top, left, right, bottom,
+        maxX, maxY, winHeight, winWidth;
 
-    var elmntName = elmnt.attr('id');
-    console.debug(`dragElement called for ${elmntName}`);
+    const elmntName = $elmnt.attr('id');
     const elmntNameEscaped = $.escapeSelector(elmntName);
-    const elmntHeader = $(`#${elmntNameEscaped}header`);
+    const $elmntHeader = $(`#${elmntNameEscaped}header`);
 
-    if (elmntHeader.length) {
-        elmntHeader.off('mousedown').on('mousedown', (e) => { //listener for drag handle repositioning
-            isHeaderBeingDragged = true;
-            isMouseDown = true;
-            observer.observe(elmnt.get(0), { attributes: true, attributeFilter: ['style'] });
-            dragMouseDown(e);
-        });
-        $(elmnt).off('mousedown').on('mousedown', () => { //listener for resize
-            isMouseDown = true;
-            observer.observe(elmnt.get(0), { attributes: true, attributeFilter: ['style'] });
-        });
+    // Helper: Save position/size to state and emit events
+    function savePositionAndSize() {
+        if (!power_user.movingUIState[elmntName]) power_user.movingUIState[elmntName] = {};
+        power_user.movingUIState[elmntName].top = top;
+        power_user.movingUIState[elmntName].left = left;
+        power_user.movingUIState[elmntName].right = right;
+        power_user.movingUIState[elmntName].bottom = bottom;
+        power_user.movingUIState[elmntName].margin = 'unset';
+        if (actionType === 'resize') {
+            power_user.movingUIState[elmntName].width = width;
+            power_user.movingUIState[elmntName].height = height;
+            eventSource.emit('resizeUI', elmntName);
+        }
+        saveSettingsDebounced();
     }
 
+    // Helper: Clamp element within viewport
+    function clampToViewport() {
+        if (top <= 0) $elmnt.css('top', '0px');
+        else if (maxY >= winHeight) $elmnt.css('top', winHeight - maxY + top - 1 + 'px');
+        if (left <= 0) $elmnt.css('left', '0px');
+        else if (maxX >= winWidth) $elmnt.css('left', winWidth - maxX + left - 1 + 'px');
+    }
+
+    // Observer for style changes (position/size)
     const observer = new MutationObserver((mutations) => {
-        const target = mutations[0].target;
-        if (!$(target).is(':visible') //abort if element is invisible
-            || $(target).hasClass('resizing') //being auto-resized by other JS code
-            || Number((String(target.height).replace('px', ''))) < 50 //too short
-            || Number((String(target.width).replace('px', ''))) < 50 //too narrow
-            || power_user.movingUI === false // if MUI is not turned on
-            || isMobile() // if it's a mobile screen
+        const $target = $(mutations[0].target);
+        if (
+            !$target.is(':visible') ||
+            $target.hasClass('resizing') ||
+            $target.height() < 50 ||
+            $target.width() < 50 ||
+            power_user.movingUI === false ||
+            isMobile() ||
+            !isMouseDown
         ) {
+            observer.disconnect();
             return;
         }
 
-        const style = getComputedStyle(target);
+        const element = /** @type {HTMLElement} */ ($target[0]);
+        const style = getComputedStyle(element);
         height = parseInt(style.height);
         width = parseInt(style.width);
         top = parseInt(style.top);
         left = parseInt(style.left);
         right = parseInt(style.right);
         bottom = parseInt(style.bottom);
-        maxX = parseInt(width + left);
-        maxY = parseInt(height + top);
+        maxX = width + left;
+        maxY = height + top;
         winWidth = window.innerWidth;
         winHeight = window.innerHeight;
 
-        topbar = document.getElementById('top-bar');
-        const topbarstyle = getComputedStyle(topbar);
-        topBarFirstX = parseInt(topbarstyle.marginInline);
-        topBarLastY = parseInt(topbarstyle.height);
+        // Prepare state object if missing
+        if (!power_user.movingUIState[elmntName]) power_user.movingUIState[elmntName] = {};
 
-        //prepare an empty poweruser object for the item being altered if we don't have one already
-        if (!power_user.movingUIState[elmntName]) {
-            console.debug(`adding config property for ${elmntName}`);
-            power_user.movingUIState[elmntName] = {};
-        }
-
-        //handle resizing
-        if (!isHeaderBeingDragged && isMouseDown) { //if user is dragging the resize handle (not in header)
-            let imgHeight, imgWidth, imageAspectRatio;
+        if (actionType === 'resize') {
             let containerAspectRatio = height / width;
-
-            //force aspect ratio for zoomed avatars
-            if ($(elmnt).attr('id').startsWith('zoomFor_')) {
-                let zoomedAvatarImage = $(elmnt).find('.zoomed_avatar_img');
-                imgHeight = zoomedAvatarImage.height();
-                imgWidth = zoomedAvatarImage.width();
-                imageAspectRatio = imgHeight / imgWidth;
-
-                // Maintain aspect ratio
+            if ($elmnt.attr('id').startsWith('zoomFor_')) {
+                const zoomedAvatarImage = $elmnt.find('.zoomed_avatar_img');
+                const imgHeight = zoomedAvatarImage.height();
+                const imgWidth = zoomedAvatarImage.width();
+                const imageAspectRatio = imgHeight / imgWidth;
                 if (containerAspectRatio !== imageAspectRatio) {
-                    elmnt.css('width', elmnt.width());
-                    elmnt.css('height', elmnt.width() * imageAspectRatio);
+                    $elmnt.css('width', $elmnt.width());
+                    $elmnt.css('height', $elmnt.width() * imageAspectRatio);
                 }
-
-                // Prevent resizing offscreen
-                if (top + elmnt.height() >= winHeight) {
-                    elmnt.css('height', winHeight - top - 1 + 'px');
-                    elmnt.css('width', (winHeight - top - 1) / imageAspectRatio + 'px');
+                if (top + $elmnt.height() >= winHeight) {
+                    $elmnt.css('height', winHeight - top - 1 + 'px');
+                    $elmnt.css('width', (winHeight - top - 1) / imageAspectRatio + 'px');
                 }
-
-                if (left + elmnt.width() >= winWidth) {
-                    elmnt.css('width', winWidth - left - 1 + 'px');
-                    elmnt.css('height', (winWidth - left - 1) * imageAspectRatio + 'px');
+                if (left + $elmnt.width() >= winWidth) {
+                    $elmnt.css('width', winWidth - left - 1 + 'px');
+                    $elmnt.css('height', (winWidth - left - 1) * imageAspectRatio + 'px');
                 }
-            } else { //prevent divs that are not zoomedAvatars from resizing offscreen
-
-                if (top + elmnt.height() >= winHeight) {
-                    elmnt.css('height', winHeight - top - 1 + 'px');
-                }
-
-                if (left + elmnt.width() >= winWidth) {
-                    elmnt.css('width', winWidth - left - 1 + 'px');
-                }
+            } else {
+                if (top + $elmnt.height() >= winHeight) $elmnt.css('height', winHeight - top - 1 + 'px');
+                if (left + $elmnt.width() >= winWidth) $elmnt.css('width', winWidth - left - 1 + 'px');
             }
-
-            //prevent resizing from top left into the top bar
-            if (top < topBarLastY && maxX >= topBarFirstX && left <= topBarFirstX) {
-                elmnt.css('width', width - 1 + 'px');
-            }
-
-            //set css to prevent weird resize behavior (does not save)
-            elmnt.css('left', left);
-            elmnt.css('top', top);
-
-            //set a listener for mouseup to save new width/height
-            $(window).off('mouseup').on('mouseup', () => {
-                console.log(`Saving ${elmntName} Height/Width`);
-                // check if the height or width actually changed
-                if (power_user.movingUIState[elmntName].width === elmnt.width() && power_user.movingUIState[elmntName].height === elmnt.height()) {
-                    console.log('no change detected, aborting save');
-                    return;
-                }
-
-                power_user.movingUIState[elmntName].width = width;
-                power_user.movingUIState[elmntName].height = height;
-                eventSource.emit('resizeUI', elmntName);
-                saveSettingsDebounced();
-                imgHeight = null;
-                imgWidth = null;
-                height = null;
-                width = null;
-
-                containerAspectRatio = null;
-                imageAspectRatio = null;
-                $(window).off('mouseup');
+            //if (top < topBarLastY && maxX >= topBarFirstX && left <= topBarFirstX) {
+            //    $elmnt.css('width', width - 1 + 'px');
+            // }
+            $elmnt.css({ left, top });
+            $elmnt.off('mouseup').on('mouseup', () => {
+                if (
+                    power_user.movingUIState[elmntName].width === $elmnt.width() &&
+                    power_user.movingUIState[elmntName].height === $elmnt.height()
+                ) return;
+                savePositionAndSize();
+                observer.disconnect();
             });
+        } else if (actionType === 'drag') {
+            clampToViewport();
         }
 
-        //only record position changes if header is being dragged
-        power_user.movingUIState[elmntName].top = top;
-        power_user.movingUIState[elmntName].left = left;
-        power_user.movingUIState[elmntName].right = right;
-        power_user.movingUIState[elmntName].bottom = bottom;
-        power_user.movingUIState[elmntName].margin = 'unset';
-
-        //handle dragging hit detection to prevent dragging offscreen
-        if (isHeaderBeingDragged && isMouseDown) {
-
-            if (top <= 0) {
-                elmnt.css('top', '0px');
-            } else if (maxY >= winHeight) {
-                elmnt.css('top', winHeight - maxY + top - 1 + 'px');
-            }
-
-            if (left <= 0) {
-                elmnt.css('left', '0px');
-            } else if (maxX >= winWidth) {
-                elmnt.css('left', winWidth - maxX + left - 1 + 'px');
-            }
-        }
-
-        // Check if the element header exists and set the reposition listener on the grabber in the header
-        if (elmntHeader.length) {
-            elmntHeader.off('mousedown').on('mousedown', (e) => {
-                dragMouseDown(e);
-            });
-        } else { //if no header, put the listener on the elmnt itself.
-            elmnt.off('mousedown').on('mousedown', dragMouseDown);
-        }
+        // Always update position in state
+        savePositionAndSize();
     });
 
+    // Mouse event handlers
     function dragMouseDown(e) {
-
         if (e) {
-            isHeaderBeingDragged = true;
+            actionType = 'drag';
+            isMouseDown = true;
             e.preventDefault();
-            pos3 = e.clientX; //mouse X at click
-            pos4 = e.clientY; //mouse Y at click
+            pos3 = e.clientX;
+            pos4 = e.clientY;
         }
         $(document).on('mouseup', closeDragElement);
         $(document).on('mousemove', elementDrag);
     }
 
     function elementDrag(e) {
-        if (!power_user.movingUIState[elmntName]) {
-            power_user.movingUIState[elmntName] = {};
-        }
-
-        e = e || window.event;
+        if (!power_user.movingUIState[elmntName]) power_user.movingUIState[elmntName] = {};
         e.preventDefault();
-
-        pos1 = pos3 - e.clientX;    //X change amt (-1 or 1)
-        pos2 = pos4 - e.clientY;    //Y change amt (-1 or 1)
-        pos3 = e.clientX;   //new mouse X
-        pos4 = e.clientY;   //new mouse Y
-
-        elmnt.attr('data-dragged', 'true');
-
-        //first set css to computed values to avoid CSS NaN results from 'auto', etc
-        elmnt.css('left', (elmnt.offset().left) + 'px');
-        elmnt.css('top', (elmnt.offset().top) + 'px');
-
-        //then update element position styles to account for drag changes
-        elmnt.css('margin', 'unset');
-        elmnt.css('left', (elmnt.offset().left - pos1) + 'px');
-        elmnt.css('top', (elmnt.offset().top - pos2) + 'px');
-        /*         elmnt.css('right', ((winWidth - maxX) + 'px'));
-                elmnt.css('bottom', ((winHeight - maxY) + 'px')); */
-
-        // Height/Width here are for visuals only, and are not saved to settings.
-        // This is required because some divs do hot have a set width/height
-        // and will default to shrink to min value of 100px set in CSS file
-        elmnt.css('height', height);
-        elmnt.css('width', width);
-        return;
+        pos1 = pos3 - e.clientX;
+        pos2 = pos4 - e.clientY;
+        pos3 = e.clientX;
+        pos4 = e.clientY;
+        $elmnt.attr('data-dragged', 'true');
+        $elmnt.css('left', ($elmnt.offset().left - pos1) + 'px');
+        $elmnt.css('top', ($elmnt.offset().top - pos2) + 'px');
+        $elmnt.css('margin', 'unset');
+        $elmnt.css('height', height);
+        $elmnt.css('width', width);
     }
 
     function closeDragElement() {
-        console.debug('drag finished');
-        isHeaderBeingDragged = false;
         isMouseDown = false;
+        actionType = null;
         $(document).off('mouseup', closeDragElement);
         $(document).off('mousemove', elementDrag);
-        $('body').css('overflow', '');
-        // Clear the "data-dragged" attribute
-        elmnt.attr('data-dragged', 'false');
+        $elmnt.attr('data-dragged', 'false');
         observer.disconnect();
-        console.debug(`Saving ${elmntName} UI position`);
-        saveSettingsDebounced();
-        top = null;
-        left = null;
-        right = null;
-        bottom = null;
-        maxX = null;
-        maxY = null;
+        savePositionAndSize();
     }
+
+    // Setup event listeners
+    if ($elmntHeader.length) {
+        $elmntHeader.off('mousedown').on('mousedown', (e) => {
+            if ($(e.target).hasClass('drag-grabber')) {
+                actionType = 'drag';
+                isMouseDown = true;
+                observer.observe($elmnt[0], { attributes: true, attributeFilter: ['style'] });
+                dragMouseDown(e);
+            }
+        });
+    }
+
+    $elmnt.off('mousedown').on('mousedown', (e) => {
+        const rect = $elmnt[0].getBoundingClientRect();
+        const resizeMargin = 16;
+        const isNearRight = e.clientX > rect.right - resizeMargin;
+        const isNearBottom = e.clientY > rect.bottom - resizeMargin;
+        if (isNearRight && isNearBottom) {
+            actionType = 'resize';
+            isMouseDown = true;
+            observer.observe($elmnt[0], { attributes: true, attributeFilter: ['style'] });
+        }
+    });
+
+    $elmnt.off('mouseup').on('mouseup', () => {
+        isMouseDown = false;
+        actionType = null;
+        observer.disconnect();
+    });
 }
 
 export async function initMovingUI() {
@@ -746,7 +829,7 @@ export function initRossMods() {
     // initial status check
     checkStatusDebounced();
 
-    if (power_user.auto_load_chat) {
+    if (power_user.auto_load_chat && !isChatWorkspaceChild()) {
         RA_autoloadchat();
     }
 
@@ -754,7 +837,7 @@ export function initRossMods() {
         RA_autoconnect();
     }
 
-    $('#main_api').change(function () {
+    $('#main_api').on('change', function () {
         var PrevAPI = main_api;
         setTimeout(() => RA_autoconnect(PrevAPI), 100);
     });
@@ -774,9 +857,8 @@ export function initRossMods() {
             $(RightNavDrawerIcon).removeClass('drawerPinnedOpen');
 
             if ($(RightNavPanel).hasClass('openDrawer') && $('.openDrawer').length > 1) {
-                slideToggle(RightNavPanel, getSlideToggleOptions());
-                $(RightNavDrawerIcon).toggleClass('closedIcon openIcon');
-                $(RightNavPanel).toggleClass('openDrawer closedDrawer');
+                const toggle = $('#unimportantYes');
+                doNavbarIconClick.call(toggle);
             }
         }
     });
@@ -792,14 +874,13 @@ export function initRossMods() {
             $(LeftNavDrawerIcon).removeClass('drawerPinnedOpen');
 
             if ($(LeftNavPanel).hasClass('openDrawer') && $('.openDrawer').length > 1) {
-                slideToggle(LeftNavPanel, getSlideToggleOptions());
-                $(LeftNavDrawerIcon).toggleClass('closedIcon openIcon');
-                $(LeftNavPanel).toggleClass('openDrawer closedDrawer');
+                const toggle = $('#ai-config-button>.drawer-toggle');
+                doNavbarIconClick.call(toggle);
             }
         }
     });
 
-    $(WIPanelPin).on('click', function () {
+    $(WIPanelPin).on('click', async function () {
         accountStorage.setItem('WINavLockOn', $(WIPanelPin).prop('checked'));
         if ($(WIPanelPin).prop('checked') == true) {
             console.debug('adding pin class to WI');
@@ -812,51 +893,53 @@ export function initRossMods() {
 
             if ($(WorldInfo).hasClass('openDrawer') && $('.openDrawer').length > 1) {
                 console.debug('closing WI after lock removal');
-                slideToggle(WorldInfo, getSlideToggleOptions());
-                $(WIDrawerIcon).toggleClass('closedIcon openIcon');
-                $(WorldInfo).toggleClass('openDrawer closedDrawer');
+                const toggle = $('#WI-SP-button>.drawer-toggle');
+                doNavbarIconClick.call(toggle);
             }
         }
     });
 
-    // read the state of right Nav Lock and apply to rightnav classlist
-    $(RPanelPin).prop('checked', accountStorage.getItem('NavLockOn') == 'true');
-    if (accountStorage.getItem('NavLockOn') == 'true') {
-        //console.log('setting pin class via local var');
-        $(RightNavPanel).addClass('pinnedOpen');
-        $(RightNavDrawerIcon).addClass('drawerPinnedOpen');
-    }
-    if ($(RPanelPin).prop('checked')) {
-        console.debug('setting pin class via checkbox state');
-        $(RightNavPanel).addClass('pinnedOpen');
-        $(RightNavDrawerIcon).addClass('drawerPinnedOpen');
-    }
-    // read the state of left Nav Lock and apply to leftnav classlist
-    $(LPanelPin).prop('checked', accountStorage.getItem('LNavLockOn') === 'true');
-    if (accountStorage.getItem('LNavLockOn') == 'true') {
-        //console.log('setting pin class via local var');
-        $(LeftNavPanel).addClass('pinnedOpen');
-        $(LeftNavDrawerIcon).addClass('drawerPinnedOpen');
-    }
-    if ($(LPanelPin).prop('checked')) {
-        console.debug('setting pin class via checkbox state');
-        $(LeftNavPanel).addClass('pinnedOpen');
-        $(LeftNavDrawerIcon).addClass('drawerPinnedOpen');
+    if (!isMobile()) { //only read/set pin states on non-mobile devices
+        // read the state of right Nav Lock and apply to rightnav classlist
+        $(RPanelPin).prop('checked', accountStorage.getItem('NavLockOn') == 'true');
+        if (accountStorage.getItem('NavLockOn') == 'true') {
+            //console.log('setting pin class via local var');
+            $(RightNavPanel).addClass('pinnedOpen');
+            $(RightNavDrawerIcon).addClass('drawerPinnedOpen');
+        }
+        if ($(RPanelPin).prop('checked')) {
+            console.debug('setting pin class via checkbox state');
+            $(RightNavPanel).addClass('pinnedOpen');
+            $(RightNavDrawerIcon).addClass('drawerPinnedOpen');
+        }
+        // read the state of left Nav Lock and apply to leftnav classlist
+        $(LPanelPin).prop('checked', accountStorage.getItem('LNavLockOn') === 'true');
+        if (accountStorage.getItem('LNavLockOn') == 'true') {
+            //console.log('setting pin class via local var');
+            $(LeftNavPanel).addClass('pinnedOpen');
+            $(LeftNavDrawerIcon).addClass('drawerPinnedOpen');
+        }
+        if ($(LPanelPin).prop('checked')) {
+            console.debug('setting pin class via checkbox state');
+            $(LeftNavPanel).addClass('pinnedOpen');
+            $(LeftNavDrawerIcon).addClass('drawerPinnedOpen');
+        }
+
+        // read the state of left Nav Lock and apply to leftnav classlist
+        $(WIPanelPin).prop('checked', accountStorage.getItem('WINavLockOn') === 'true');
+        if (accountStorage.getItem('WINavLockOn') == 'true') {
+            //console.log('setting pin class via local var');
+            $(WorldInfo).addClass('pinnedOpen');
+            $(WIDrawerIcon).addClass('drawerPinnedOpen');
+        }
+
+        if ($(WIPanelPin).prop('checked')) {
+            console.debug('setting pin class via checkbox state');
+            $(WorldInfo).addClass('pinnedOpen');
+            $(WIDrawerIcon).addClass('drawerPinnedOpen');
+        }
     }
 
-    // read the state of left Nav Lock and apply to leftnav classlist
-    $(WIPanelPin).prop('checked', accountStorage.getItem('WINavLockOn') === 'true');
-    if (accountStorage.getItem('WINavLockOn') == 'true') {
-        //console.log('setting pin class via local var');
-        $(WorldInfo).addClass('pinnedOpen');
-        $(WIDrawerIcon).addClass('drawerPinnedOpen');
-    }
-
-    if ($(WIPanelPin).prop('checked')) {
-        console.debug('setting pin class via checkbox state');
-        $(WorldInfo).addClass('pinnedOpen');
-        $(WIDrawerIcon).addClass('drawerPinnedOpen');
-    }
 
     //save state of Right nav being open or closed
     $('#rightNavDrawerIcon').on('click', function () {
@@ -880,11 +963,11 @@ export function initRossMods() {
     });
 
     var chatbarInFocus = false;
-    $('#send_textarea').focus(function () {
+    $('#send_textarea').on('focus', function () {
         chatbarInFocus = true;
     });
 
-    $('#send_textarea').blur(function () {
+    $('#send_textarea').on('blur', function () {
         chatbarInFocus = false;
     });
 
@@ -892,8 +975,8 @@ export function initRossMods() {
         OpenNavPanels();
     }, 300);
 
-    $(SelectedCharacterTab).click(function () { accountStorage.setItem('SelectedNavTab', 'rm_button_selected_ch'); });
-    $('#rm_button_characters').click(function () { accountStorage.setItem('SelectedNavTab', 'rm_button_characters'); });
+    $(SelectedCharacterTab).on('click', function () { accountStorage.setItem('SelectedNavTab', 'rm_button_selected_ch'); });
+    $('#rm_button_characters').on('click', function () { accountStorage.setItem('SelectedNavTab', 'rm_button_characters'); });
 
     // when a char is selected from the list, save them as the auto-load character for next page load
 
@@ -977,8 +1060,8 @@ export function initRossMods() {
         var SwipeButR = $('.swipe_right:last');
         var SwipeTargetMesClassParent = $(e.target).closest('.last_mes');
         if (SwipeTargetMesClassParent !== null) {
-            if (SwipeButR.css('display') === 'flex') {
-                SwipeButR.click();
+            if (SwipeButR.is(':visible')) {
+                SwipeButR.trigger('click');
             }
         }
     });
@@ -1001,8 +1084,8 @@ export function initRossMods() {
         var SwipeButL = $('.swipe_left:last');
         var SwipeTargetMesClassParent = $(e.target).closest('.last_mes');
         if (SwipeTargetMesClassParent !== null) {
-            if (SwipeButL.css('display') === 'flex') {
-                SwipeButL.click();
+            if (SwipeButL.is(':visible')) {
+                SwipeButL.trigger('click');
             }
         }
     });
@@ -1022,10 +1105,10 @@ export function initRossMods() {
 
     function isModifiedKeyboardEvent(event) {
         return (event instanceof KeyboardEvent &&
-            event.shiftKey ||
+            (event.shiftKey ||
             event.ctrlKey ||
             event.altKey ||
-            event.metaKey);
+            event.metaKey));
     }
 
     $(document).on('keydown', async function (event) {
@@ -1042,13 +1125,19 @@ export function initRossMods() {
      * @param {KeyboardEvent} event
      */
     async function processHotkeys(event) {
+        // A workspace tab can retain DOM focus briefly while its iframe is being hidden.
+        // Never let that stale focus operate on a chat that is no longer interactive.
+        if (!isChatWorkspaceInteractionActive()) {
+            return;
+        }
+
         // Default hotkeys and shortcuts shouldn't work if any popup is currently open
         if (Popup.util.isPopupOpen()) {
             return;
         }
 
         //Enter to send when send_textarea in focus
-        if (document.activeElement == hotkeyTargets['send_textarea']) {
+        if (document.activeElement == hotkeyTargets.send_textarea) {
             const sendOnEnter = shouldSendOnEnter();
             if (!event.isComposing && !event.shiftKey && !event.ctrlKey && !event.altKey && event.key == 'Enter' && sendOnEnter) {
                 event.preventDefault();
@@ -1056,7 +1145,7 @@ export function initRossMods() {
                 return;
             }
         }
-        if (document.activeElement == hotkeyTargets['dialogue_popup_input'] && !isMobile()) {
+        if (document.activeElement == hotkeyTargets.dialogue_popup_input && !isMobile()) {
             if (!event.shiftKey && !event.ctrlKey && event.key == 'Enter') {
                 event.preventDefault();
                 $('#dialogue_popup_ok').trigger('click');
@@ -1106,8 +1195,7 @@ export function initRossMods() {
                 $('#send_textarea').trigger('focus');
                 reasoningMesDone.trigger('click');
                 return;
-            }
-            else if (is_send_press == false) {
+            } else if (is_send_press == false) {
                 const skipConfirmKey = 'RegenerateWithCtrlEnter';
                 const skipConfirm = accountStorage.getItem(skipConfirmKey) === 'true';
                 function doRegenerate() {
@@ -1115,6 +1203,19 @@ export function initRossMods() {
                     $('#option_regenerate').trigger('click');
                     $('#options').hide();
                 }
+
+                // If there is input text, we do not trigger a regenerate - we just send it
+                if ($('#send_textarea').val() !== '') {
+                    if (shouldSendOnEnter()) {
+                        console.debug('Sending with Ctrl+Enter');
+                        event.preventDefault();
+                        sendTextareaMessage();
+                    } else {
+                        console.debug('Text area is not empty, but send on enter is disabled');
+                    }
+                    return;
+                }
+
                 if (skipConfirm) {
                     doRegenerate();
                 } else {
@@ -1146,29 +1247,31 @@ export function initRossMods() {
 
         if (event.key == 'ArrowLeft') {        //swipes left
             if (
+                isSwipingAllowed() &&
                 !isNanogallery2LightboxActive() &&  // Check if lightbox is NOT active
-                $('.swipe_left:last').css('display') === 'flex' &&
                 $('#send_textarea').val() === '' &&
                 $('#character_popup').css('display') === 'none' &&
                 $('#shadow_select_chat_popup').css('display') === 'none' &&
                 !isInputElementInFocus() &&
-                !isModifiedKeyboardEvent(event)
+                !isModifiedKeyboardEvent(event) &&
+                !(document.activeElement instanceof HTMLVideoElement)
             ) {
-                $('.swipe_left:last').trigger('click', { source: 'keyboard', repeated: event.repeat });
+                $('.swipe_left:last').trigger('click', { source: SWIPE_SOURCE.KEYBOARD, repeated: event.repeat });
                 return;
             }
         }
         if (event.key == 'ArrowRight') { //swipes right
             if (
+                isSwipingAllowed() &&
                 !isNanogallery2LightboxActive() &&  // Check if lightbox is NOT active
-                $('.swipe_right:last').css('display') === 'flex' &&
                 $('#send_textarea').val() === '' &&
                 $('#character_popup').css('display') === 'none' &&
                 $('#shadow_select_chat_popup').css('display') === 'none' &&
                 !isInputElementInFocus() &&
-                !isModifiedKeyboardEvent(event)
+                !isModifiedKeyboardEvent(event) &&
+                !(document.activeElement instanceof HTMLVideoElement)
             ) {
-                $('.swipe_right:last').trigger('click', { source: 'keyboard', repeated: event.repeat });
+                $('.swipe_right:last').trigger('click', { source: SWIPE_SOURCE.KEYBOARD, repeated: event.repeat });
                 return;
             }
         }
@@ -1176,7 +1279,7 @@ export function initRossMods() {
 
         if (event.ctrlKey && event.key == 'ArrowUp') { //edits last USER message if chatbar is empty and focused
             if (
-                hotkeyTargets['send_textarea'].value === '' &&
+                hotkeyTargets.send_textarea.value === '' &&
                 chatbarInFocus === true &&
                 ($('.swipe_right:last').css('display') === 'flex' || $('.last_mes').attr('is_system') === 'true') &&
                 $('#character_popup').css('display') === 'none' &&
@@ -1195,7 +1298,7 @@ export function initRossMods() {
         if (event.key == 'ArrowUp') { //edits last message if chatbar is empty and focused
             console.log('got uparrow input');
             if (
-                hotkeyTargets['send_textarea'].value === '' &&
+                hotkeyTargets.send_textarea.value === '' &&
                 chatbarInFocus === true &&
                 //$('.swipe_right:last').css('display') === 'flex' &&
                 $('.last_mes .mes_buttons').is(':visible') &&
@@ -1205,7 +1308,7 @@ export function initRossMods() {
                 const lastMes = document.querySelector('.last_mes');
                 const editMes = lastMes.querySelector('.mes_block .mes_edit');
                 if (editMes !== null) {
-                    $(editMes).click();
+                    $(editMes).trigger('click');
                     return;
                 }
             }
@@ -1265,6 +1368,11 @@ export function initRossMods() {
                 return;
             }
 
+            if ($('#cfgConfig').is(':visible')) {
+                $('#CFGClose').trigger('click');
+                return;
+            }
+
             if ($('#floatingPrompt').is(':visible')) {
                 $('#ANClose').trigger('click');
                 return;
@@ -1275,22 +1383,13 @@ export function initRossMods() {
                 return;
             }
 
-            if ($('#cfgConfig').is(':visible')) {
-                $('#CFGClose').trigger('click');
-                return;
-            }
-
-            if ($('#logprobsViewer').is(':visible')) {
-                $('#logprobsViewerClose').trigger('click');
-                return;
-            }
-
-            $('#movingDivs > div').each(function () {
-                if ($(this).is(':visible')) {
-                    $('#movingDivs > div .floating_panel_close').trigger('click');
+            const movingDivs = $('#movingDivs > div').toArray().reverse();
+            for (const div of movingDivs) {
+                if ($(div).is(':visible')) {
+                    $(div).find('.floating_panel_close, .dragClose').trigger('click');
                     return;
                 }
-            });
+            }
 
             if ($('#left-nav-panel').is(':visible') &&
                 $(LPanelPin).prop('checked') === false) {
@@ -1309,8 +1408,6 @@ export function initRossMods() {
                 return;
             }
         }
-
-
 
 
         if (event.ctrlKey && /^[1-9]$/.test(event.key)) {

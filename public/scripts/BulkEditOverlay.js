@@ -2,7 +2,6 @@
 
 import {
     characterGroupOverlay,
-    callPopup,
     characters,
     event_types,
     eventSource,
@@ -15,9 +14,11 @@ import {
 } from '../script.js';
 
 import { favsToHotswap } from './RossAscends-mods.js';
-import { hideLoader, showLoader } from './loader.js';
+import { loader } from './action-loader.js';
 import { convertCharacterToPersona } from './personas.js';
+import { callGenericPopup, POPUP_TYPE } from './popup.js';
 import { createTagInput, getTagKeyForEntity, getTagsList, printTagList, tag_map, compareTagsForSort, removeTagFromMap, importTags, tag_import_setting } from './tags.js';
+import { t } from './i18n.js';
 
 /**
  * Static object representing the actions of the
@@ -101,7 +102,7 @@ class CharacterContextMenu {
      * @param {number} characterId
      * @returns {Promise<void>}
      */
-    static persona = async (characterId) => await convertCharacterToPersona(characterId);
+    static persona = async (characterId) => void (await convertCharacterToPersona(characterId));
 
     /**
      * Delete one or more characters,
@@ -312,6 +313,12 @@ class BulkTagPopupHandler {
      * Hide and remove the tag control
      */
     hide() {
+        const $bulkTagInput = $('#bulkTagInput');
+        if ($bulkTagInput.length && $bulkTagInput.data('ui-autocomplete')) {
+            // @ts-ignore
+            $bulkTagInput.autocomplete('destroy');
+        }
+
         let popupElement = document.querySelector('#bulk_tag_shadow_popup');
         if (popupElement) {
             document.body.removeChild(popupElement);
@@ -342,7 +349,7 @@ class BulkTagPopupHandler {
 
         for (const characterId of this.characterIds) {
             for (const tag of mutualTags) {
-                removeTagFromMap(tag.id, characterId);
+                removeTagFromMap(tag.id, characterId.toString());
             }
         }
 
@@ -370,7 +377,7 @@ class BulkEditOverlayState {
  * Implement a SingletonPattern, allowing access to the group overlay instance
  * from everywhere via (new CharacterGroupOverlay())
  *
- * @type BulkEditOverlay
+ * @type {Readonly<BulkEditOverlay>}
  */
 let bulkEditOverlayInstance = null;
 
@@ -417,6 +424,27 @@ class BulkEditOverlay {
      * @type {boolean}
      */
     #cancelNextToggle = false;
+
+    /**
+     * Whether delegated character card listeners are already bound on the container
+     *
+     * @type {boolean}
+     */
+    #delegatedListenersBound = false;
+
+    /**
+     * Pooled or live character cards that currently have select-mode listeners attached
+     *
+     * @type {Set<Element>}
+     */
+    #selectModeCharacters = new Set();
+
+    /**
+     * Pooled or live group/folder cards that currently have select-mode stop-propagation listeners attached
+     *
+     * @type {Set<Element>}
+     */
+    #selectModeDisabled = new Set();
 
     /**
      * @type HTMLElement
@@ -471,6 +499,7 @@ class BulkEditOverlay {
             return bulkEditOverlayInstance;
 
         this.container = document.getElementById(BulkEditOverlay.containerId);
+        this.#bindDelegatedListeners();
 
         eventSource.on(event_types.CHARACTER_GROUP_OVERLAY_STATE_CHANGE_AFTER, this.handleStateChange);
         bulkEditOverlayInstance = Object.freeze(this);
@@ -487,20 +516,59 @@ class BulkEditOverlay {
     selectState = () => this.state = BulkEditOverlayState.select;
 
     /**
+     * Resolves the closest character card element within the container for a delegated event.
+     *
+     * @param {Event} event - DOM event
+     * @returns {Element|null} Matching character card element or null
+     */
+    #getCharacterCardTarget = (event) => {
+        if (!(event.target instanceof Element)) return null;
+        const card = event.target.closest(`.${BulkEditOverlay.characterClass}`);
+        return card && this.container.contains(card) ? card : null;
+    };
+
+    #handleDelegatedHold = (event) => {
+        if (this.#getCharacterCardTarget(event)) {
+            this.handleHold(event);
+        }
+    };
+
+    #handleDelegatedContextMenu = (event) => {
+        if (this.#getCharacterCardTarget(event) && this.handleDefaultContextMenu(event) === false) {
+            event.stopImmediatePropagation();
+        }
+    };
+
+    #handleDelegatedLongPressEnd = (event) => {
+        if (this.#getCharacterCardTarget(event)) {
+            this.handleLongPressEnd(event);
+        } else {
+            this.isLongPress = false;
+        }
+    };
+
+    /**
+     * Binds delegated long-press and contextmenu listeners once on the character list container.
+     */
+    #bindDelegatedListeners = () => {
+        if (this.#delegatedListenersBound || !this.container) return;
+        this.#delegatedListenersBound = true;
+
+        this.container.addEventListener('touchstart', this.#handleDelegatedHold);
+        this.container.addEventListener('mousedown', this.#handleDelegatedHold);
+        this.container.addEventListener('contextmenu', this.#handleDelegatedContextMenu);
+        this.container.addEventListener('touchend', this.#handleDelegatedLongPressEnd);
+        this.container.addEventListener('mouseup', this.#handleDelegatedLongPressEnd);
+        this.container.addEventListener('dragend', this.#handleDelegatedLongPressEnd);
+        this.container.addEventListener('touchmove', this.#handleDelegatedLongPressEnd);
+    };
+
+    /**
      * Set up a Sortable grid for the loaded page
      */
     onPageLoad = () => {
         this.browseState();
-
-        const elements = this.#getEnabledElements();
-        elements.forEach(element => element.addEventListener('touchstart', this.handleHold));
-        elements.forEach(element => element.addEventListener('mousedown', this.handleHold));
-        elements.forEach(element => element.addEventListener('contextmenu', this.handleDefaultContextMenu));
-
-        elements.forEach(element => element.addEventListener('touchend', this.handleLongPressEnd));
-        elements.forEach(element => element.addEventListener('mouseup', this.handleLongPressEnd));
-        elements.forEach(element => element.addEventListener('dragend', this.handleLongPressEnd));
-        elements.forEach(element => element.addEventListener('touchmove', this.handleLongPressEnd));
+        this.#bindDelegatedListeners();
 
         // Cohee: It only triggers when clicking on a margin between the elements?
         // Feel free to fix or remove this, I'm not sure how to.
@@ -590,7 +658,8 @@ class BulkEditOverlay {
                     this.selectState();
                 } else if (this.state === BulkEditOverlayState.select) {
                     this.#contextMenuOpen = true;
-                    CharacterContextMenu.show(...this.#getContextMenuPosition(event));
+                    const [x, y] = this.#getContextMenuPosition(event);
+                    CharacterContextMenu.show(x, y);
                 }
             }
 
@@ -627,13 +696,32 @@ class BulkEditOverlay {
         event.stopPropagation();
     };
 
-    #enableClickEventsForGroups = () => this.#getDisabledElements().forEach((element) => element.removeEventListener('click', this.#stopEventPropagation));
+    #enableClickEventsForGroups = () => {
+        for (const element of this.#selectModeDisabled) {
+            element.removeEventListener('click', this.#stopEventPropagation);
+        }
+        this.#selectModeDisabled.clear();
+        this.#getDisabledElements().forEach((element) => element.removeEventListener('click', this.#stopEventPropagation));
+    };
 
-    #disableClickEventsForGroups = () => this.#getDisabledElements().forEach((element) => element.addEventListener('click', this.#stopEventPropagation));
+    #disableClickEventsForGroups = () => this.#getDisabledElements().forEach((element) => {
+        this.#selectModeDisabled.add(element);
+        element.addEventListener('click', this.#stopEventPropagation);
+    });
 
-    #enableClickEventsForCharacters = () => this.#getEnabledElements().forEach(element => element.removeEventListener('click', this.toggleCharacterSelected));
+    #enableClickEventsForCharacters = () => {
+        for (const element of this.#selectModeCharacters) {
+            element.removeEventListener('click', this.toggleCharacterSelected);
+            element.classList.remove(BulkEditOverlay.selectedClass);
+        }
+        this.#selectModeCharacters.clear();
+        this.#getEnabledElements().forEach(element => element.removeEventListener('click', this.toggleCharacterSelected));
+    };
 
-    #disableClickEventsForCharacters = () => this.#getEnabledElements().forEach(element => element.addEventListener('click', this.toggleCharacterSelected));
+    #disableClickEventsForCharacters = () => this.#getEnabledElements().forEach(element => {
+        this.#selectModeCharacters.add(element);
+        element.addEventListener('click', this.toggleCharacterSelected);
+    });
 
     #enableBulkEditButtonHighlight = () => document.getElementById('bulkEditButton').classList.add('bulk_edit_overlay_active');
 
@@ -694,7 +782,7 @@ class BulkEditOverlay {
         const characterId = Number(character.getAttribute('data-chid'));
 
         const select = !this.selectedCharacters.includes(characterId);
-        const legacyBulkEditCheckbox = character.querySelector('.' + BulkEditOverlay.legacySelectedClass);
+        const legacyBulkEditCheckbox = /** @type {HTMLInputElement} */ (character.querySelector('.' + BulkEditOverlay.legacySelectedClass));
 
         if (select) {
             character.classList.add(BulkEditOverlay.selectedClass);
@@ -753,7 +841,8 @@ class BulkEditOverlay {
 
     handleContextMenuShow = (event) => {
         event.preventDefault();
-        CharacterContextMenu.show(...this.#getContextMenuPosition(event));
+        const [x, y] = this.#getContextMenuPosition(event);
+        CharacterContextMenu.show(x, y);
         this.#contextMenuOpen = true;
     };
 
@@ -761,6 +850,7 @@ class BulkEditOverlay {
         let contextMenu = document.getElementById(BulkEditOverlay.contextMenuId);
         if (false === contextMenu.contains(event.target)) {
             CharacterContextMenu.hide();
+            this.#contextMenuOpen = false;
         }
     };
 
@@ -835,22 +925,24 @@ class BulkEditOverlay {
      */
     handleContextMenuDelete = () => {
         const characterIds = this.selectedCharacters;
-        const popupContent = BulkEditOverlay.#getDeletePopupContentHtml(characterIds);
-        const promise = callPopup(popupContent, null)
+        const popupContent = $(BulkEditOverlay.#getDeletePopupContentHtml(characterIds));
+        const checkbox = popupContent.find('#del_char_checkbox');
+        const promise = callGenericPopup(popupContent, POPUP_TYPE.CONFIRM)
             .then((accept) => {
-                if (true !== accept) return;
+                if (!accept) return;
 
-                const deleteChats = document.getElementById('del_char_checkbox').checked ?? false;
+                const deleteChats = checkbox.prop('checked') ?? false;
 
-                showLoader();
-                const toast = toastr.info('We\'re deleting your characters, please wait...', 'Working on it');
+                const loaderHandle = loader.show({
+                    slug: 'bulk-delete',
+                    title: t`Bulk Delete`,
+                    message: t`Deleting ${characterIds.length} character(s)…`,
+                    toastMode: loader.ToastMode.STATIC,
+                });
                 const avatarList = characterIds.map(id => characters[id]?.avatar).filter(a => a);
                 return CharacterContextMenu.delete(avatarList, deleteChats)
                     .then(() => this.browseState())
-                    .finally(() => {
-                        toastr.clear(toast);
-                        hideLoader();
-                    });
+                    .finally(() => loaderHandle.hide());
             });
 
         // At this moment the popup is already changed in the dom, but not yet closed/resolved. We build the avatar list here

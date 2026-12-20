@@ -1,0 +1,2374 @@
+#world-sim-button {
+    width: 100%;
+}
+
+.world-sim-dev-header {
+    text-align: center;
+    color: #e74c3c;
+    font-weight: 700;
+    font-size: calc(var(--mainFontSize) * 1.1);
+    letter-spacing: 0.5px;
+    padding: 6px 0;
+}
+
+#world-sim-button .drawer-toggle {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+}
+
+/* ---- Full-screen three-pane panel ---- */
+
+#world-sim-panel.world-sim-panel {
+    width: var(--sheldWidth);
+    max-width: calc(100vw - 20px);
+    height: calc(100dvh - calc(var(--topBarBlockSize) + var(--bottomFormBlockSize)));
+    padding: 0;
+    overflow: hidden;
+    color: var(--SmartThemeBodyColor);
+    background-color: var(--SmartThemeBlurTintColor);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 10px;
+}
+
+.world-sim-app {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr) 230px;
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas:
+        "roster center actions"
+        "status status status";
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+}
+
+.world-sim-pane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    padding: 8px;
+}
+
+.world-sim-roster-pane {
+    grid-area: roster;
+    gap: 0px;
+    border-right: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 70%, transparent);
+}
+
+.world-sim-center-pane {
+    grid-area: center;
+    gap: 10px;
+}
+
+.world-sim-actions-pane {
+    grid-area: actions;
+    gap: 10px;
+    overflow-y: auto;
+    border-left: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 70%, transparent);
+}
+
+.world-sim-pane-head {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.world-sim-pane-head h3 {
+    font-size: calc(var(--mainFontSize) * 1.05);
+}
+
+#world-sim-include-all {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.world-sim-count {
+    opacity: 0.6;
+    font-weight: 400;
+}
+
+.world-sim-setup-actions {
+    display: grid;
+    gap: 4px;
+    margin-top: auto;
+    width: 100%;
+    align-self: stretch;
+}
+
+.world-sim-setup-actions .menu_button {
+    justify-content: center;
+    width: 100%;
+    min-width: 0;
+    margin: 0;
+    white-space: nowrap;
+}
+
+/* ---- Roster search ---- */
+
+.world-sim-search-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.world-sim-search {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+}
+
+.world-sim-search > i {
+    position: absolute;
+    top: 50%;
+    left: 9px;
+    opacity: 0.55;
+    transform: translateY(-50%);
+    pointer-events: none;
+}
+
+.world-sim-search input {
+    width: 100%;
+    padding-left: 28px;
+}
+
+#world-sim-filter-included.active {
+    color: var(--SmartThemeQuoteColor);
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+/* ---- Roster list ---- */
+
+.world-sim-roster {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.world-sim-char {
+    background-color: var(--black30a);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
+
+.world-sim-char.excluded {
+    opacity: 0.5;
+}
+
+.world-sim-char.selected {
+    background-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 10%, var(--black30a));
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 65%, var(--SmartThemeBorderColor));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--SmartThemeQuoteColor) 18%, transparent);
+}
+
+.world-sim-char-row {
+    display: grid;
+    grid-template-columns: 38px minmax(0, 1fr) auto auto auto;
+    gap: 10px;
+    align-items: center;
+    padding: 8px 10px;
+    cursor: pointer;
+}
+
+.world-sim-char-avatar {
+    width: 38px;
+    height: 38px;
+    object-fit: cover;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: var(--avatar-base-border-radius);
+}
+
+/* Follow the user's Avatars style setting */
+body.square-avatars .world-sim-char-avatar,
+body.square-avatars .world-sim-diff-charhead img {
+    border-radius: var(--avatar-base-border-radius);
+}
+
+body.rounded-avatars .world-sim-char-avatar,
+body.rounded-avatars .world-sim-diff-charhead img {
+    border-radius: var(--avatar-base-border-radius-rounded);
+}
+
+.world-sim-char-name {
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.world-sim-char-meta {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    font-size: calc(var(--mainFontSize) * 0.72);
+    opacity: 0.6;
+}
+
+/* Toggle switch */
+.world-sim-toggle {
+    position: relative;
+    display: inline-block;
+    flex: 0 0 auto;
+    width: 34px;
+    height: 18px;
+}
+
+.world-sim-toggle input {
+    position: absolute;
+    width: 0;
+    height: 0;
+    opacity: 0;
+}
+
+.world-sim-toggle .track {
+    position: absolute;
+    inset: 0;
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 22%, transparent);
+    border-radius: 999px;
+    transition: background-color 0.15s ease;
+}
+
+.world-sim-toggle .track::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 14px;
+    height: 14px;
+    background-color: var(--SmartThemeBlurTintColor);
+    border-radius: 50%;
+    transition: transform 0.15s ease;
+}
+
+.world-sim-toggle input:checked + .track {
+    background-color: var(--SmartThemeQuoteColor);
+}
+
+.world-sim-toggle input:checked + .track::before {
+    transform: translateX(16px);
+}
+
+.world-sim-star {
+    cursor: pointer;
+    opacity: 0.45;
+    background: none;
+    border: 0;
+    color: inherit;
+    padding: 2px;
+}
+
+.world-sim-star.active {
+    opacity: 1;
+    color: var(--SmartThemeQuoteColor);
+}
+
+.world-sim-char-row .world-sim-summary-toggle {
+    cursor: pointer;
+    opacity: 0.62;
+    background: none;
+    border: 0;
+    color: inherit;
+    padding: 2px;
+}
+
+.world-sim-char-row .world-sim-summary-toggle.active {
+    opacity: 1;
+    color: var(--SmartThemeQuoteColor);
+}
+
+.world-sim-char-row .world-sim-summary-toggle.missing {
+    color: #d6a84b;
+}
+
+/* Expanded detail drawer */
+.world-sim-char-detail {
+    display: grid;
+    gap: 8px;
+    padding: 0 10px 12px;
+    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 60%, transparent);
+}
+
+.world-sim-detail-field {
+    display: grid;
+    gap: 3px;
+}
+
+.world-sim-detail-field > label {
+    font-size: calc(var(--mainFontSize) * 0.76);
+    opacity: 0.7;
+}
+
+.world-sim-detail-field > label em {
+    font-style: normal;
+    opacity: 0.7;
+}
+
+.world-sim-detail-field textarea {
+    min-height: 48px;
+    resize: vertical;
+}
+
+.world-sim-position-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    align-items: center;
+}
+
+.world-sim-coord {
+    text-align: center;
+}
+
+.world-sim-init-char.menu_button {
+    align-self: stretch;
+    margin: 0;
+}
+
+.world-sim-detail-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 8px;
+    margin-top: 2px;
+}
+
+.world-sim-detail-actions > .menu_button {
+    width: 100%;
+    min-width: 0;
+    min-height: 36px;
+    margin: 0;
+    justify-content: center;
+    text-align: center;
+}
+
+/* ---- World Sim popups ---- */
+
+.popup.world-sim-dialog {
+    background-color: color-mix(in srgb, var(--SmartThemeBlurTintColor) 94%, black);
+    border-color: color-mix(in srgb, var(--SmartThemeBorderColor) 78%, var(--SmartThemeQuoteColor));
+    box-shadow: 0 18px 55px var(--black70a), 0 0 0 1px var(--black30a);
+}
+
+.popup.world-sim-dialog .popup-button-close {
+    top: 9px;
+    right: 9px;
+    z-index: 2;
+}
+
+.world-sim-popup-hero {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    padding: 4px 38px 14px 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 72%, transparent);
+}
+
+.world-sim-popup-hero-icon,
+.world-sim-confirm-icon {
+    display: grid;
+    flex: 0 0 auto;
+    place-items: center;
+    color: var(--SmartThemeQuoteColor);
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 14%, var(--black30a));
+    border: 1px solid color-mix(in srgb, var(--SmartThemeQuoteColor) 40%, var(--SmartThemeBorderColor));
+    border-radius: 10px;
+}
+
+.world-sim-popup-hero-icon {
+    width: 42px;
+    height: 42px;
+    font-size: 1.1em;
+}
+
+.world-sim-popup-hero-copy {
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+}
+
+.world-sim-popup-hero-copy h3 {
+    margin: 0;
+    line-height: 1.25;
+    overflow-wrap: anywhere;
+}
+
+.world-sim-confirm-dialog {
+    width: min(540px, calc(100dvw - 2em));
+}
+
+.world-sim-input-dialog {
+    width: min(560px, calc(100dvw - 2em));
+}
+
+.world-sim-confirm-dialog .popup-content,
+.world-sim-input-dialog .popup-content {
+    margin-top: 0;
+    padding: 0 4px;
+}
+
+.world-sim-confirm {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 14px;
+    padding: 20px 0 16px;
+    text-align: left;
+}
+
+.world-sim-confirm-icon {
+    width: 46px;
+    height: 46px;
+    margin-top: 1px;
+    font-size: 1.15em;
+}
+
+.world-sim-confirm.is-danger .world-sim-confirm-icon {
+    color: #f1a1a1;
+    background: color-mix(in srgb, var(--crimson70a) 45%, var(--black30a));
+    border-color: color-mix(in srgb, var(--crimson70a) 70%, var(--SmartThemeBorderColor));
+}
+
+.world-sim-confirm-copy {
+    display: grid;
+    gap: 7px;
+    min-width: 0;
+}
+
+.world-sim-confirm-copy h3,
+.world-sim-confirm-copy p {
+    margin: 0;
+}
+
+.world-sim-confirm-copy h3 {
+    padding-right: 26px;
+    font-size: calc(var(--mainFontSize) * 1.08);
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.world-sim-confirm-message {
+    line-height: 1.5;
+    opacity: 0.9;
+}
+
+.world-sim-confirm-detail {
+    padding: 8px 10px;
+    color: color-mix(in srgb, var(--SmartThemeBodyColor) 84%, var(--SmartThemeQuoteColor));
+    font-size: calc(var(--mainFontSize) * 0.86);
+    line-height: 1.4;
+    background: var(--black30a);
+    border-left: 3px solid color-mix(in srgb, var(--SmartThemeQuoteColor) 58%, var(--SmartThemeBorderColor));
+    border-radius: 6px;
+}
+
+.world-sim-confirm.is-danger .world-sim-confirm-detail {
+    color: #f1b5b5;
+    border-left-color: color-mix(in srgb, var(--crimson70a) 80%, white);
+}
+
+.popup.world-sim-confirm-dialog .popup-controls,
+.popup.world-sim-input-dialog .popup-controls {
+    align-self: stretch;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 0;
+    padding: 12px 4px 10px;
+    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 72%, transparent);
+}
+
+.popup.world-sim-confirm-dialog .popup-controls .menu_button,
+.popup.world-sim-input-dialog .popup-controls .menu_button {
+    min-width: 112px;
+    min-height: 36px;
+    margin: 0;
+    justify-content: center;
+}
+
+.popup.world-sim-input-dialog .popup-input {
+    width: calc(100% - 8px);
+    min-height: 42px;
+    margin: 0 4px 14px;
+    line-height: 1.45;
+    resize: vertical;
+}
+
+.menu_button.popup-button-ok.world-sim-popup-primary {
+    background-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 38%, var(--black50a));
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 70%, var(--SmartThemeBorderColor));
+}
+
+.menu_button.popup-button-ok.world-sim-popup-primary:hover {
+    background-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 55%, var(--black30a));
+}
+
+.menu_button.popup-button-ok.world-sim-popup-danger {
+    background-color: var(--crimson70a);
+    border-color: color-mix(in srgb, var(--crimson70a) 75%, white);
+}
+
+.menu_button.popup-button-ok.world-sim-popup-danger:hover {
+    background-color: var(--crimson-hover);
+}
+
+.world-sim-summary-dialog {
+    width: min(900px, calc(100dvw - 2em));
+}
+
+.world-sim-summary-dialog .popup-content {
+    display: flex;
+    min-height: 0;
+    padding: 0 12px 12px;
+}
+
+.world-sim-summary-popup {
+    display: grid;
+    grid-template-rows: auto minmax(240px, 1fr) auto;
+    gap: 14px;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+}
+
+.world-sim-summary-popup-head {
+    display: flex;
+    gap: 16px;
+    align-items: flex-start;
+    justify-content: space-between;
+    padding-right: 34px;
+}
+
+.world-sim-summary-popup-head h3 {
+    margin: 0;
+}
+
+.world-sim-summary-popup-meta {
+    display: grid;
+    flex: 0 0 auto;
+    gap: 3px;
+    justify-items: end;
+    text-align: right;
+}
+
+.world-sim-summary-status {
+    font-size: calc(var(--mainFontSize) * 0.78);
+    opacity: 0.72;
+}
+
+.world-sim-summary-status[data-state="stale"],
+.world-sim-summary-status[data-state="edited-stale"],
+.world-sim-summary-status[data-state="missing"] {
+    color: #d6a84b;
+    opacity: 1;
+}
+
+.world-sim-summary-popup-field {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    min-height: 0;
+}
+
+.world-sim-summary-text {
+    width: 100%;
+    min-height: 360px;
+    height: 100%;
+    resize: none;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: calc(var(--mainFontSize) * 0.82);
+    line-height: 1.45;
+}
+
+.world-sim-summary-text.world-sim-summary-streaming {
+    cursor: progress;
+}
+
+.world-sim-summary-text.world-sim-summary-streaming-reasoning {
+    opacity: 0.78;
+    font-style: italic;
+}
+
+.world-sim-summary-popup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+}
+
+.world-sim-summary-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    margin-left: auto;
+}
+
+.world-sim-summary-buttons .menu_button {
+    margin: 0;
+}
+
+.world-sim-summary-buttons .menu_button[hidden] {
+    display: none;
+}
+
+.world-sim-summary-save-state {
+    min-width: 0;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.world-sim-summary-save-state[data-state="saved"] {
+    opacity: 0.75;
+}
+
+.world-sim-summary-save-state[data-state="error"] {
+    color: #e06c75;
+    opacity: 1;
+}
+
+.world-sim-summary-regenerate.menu_button {
+    flex: 0 0 auto;
+    min-width: 124px;
+    margin: 0;
+}
+
+.world-sim-summary-close.menu_button {
+    flex: 0 0 auto;
+    min-width: 84px;
+    margin: 0;
+}
+
+.world-sim-init-badge {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    font-size: calc(var(--mainFontSize) * 0.76);
+    color: var(--SmartThemeQuoteColor);
+}
+
+/* ---- Center tabs ---- */
+
+.world-sim-tabs {
+    display: flex;
+    gap: 4px;
+    border-bottom: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 70%, transparent);
+}
+
+.world-sim-tab {
+    padding: 8px 14px;
+    font-size: calc(var(--mainFontSize) * 0.95);
+    cursor: pointer;
+    background: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    color: inherit;
+    opacity: 0.65;
+}
+
+.world-sim-tab.active {
+    opacity: 1;
+    border-bottom-color: var(--SmartThemeQuoteColor);
+}
+
+.world-sim-tab-body {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+}
+
+.world-sim-tabpane {
+    display: none;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.world-sim-tabpane.active {
+    display: block;
+}
+
+.world-sim-map {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 260px;
+    overflow: hidden;
+    background-color: var(--black50a);
+    border-radius: 8px;
+}
+
+.world-sim-map-svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    touch-action: none;
+    cursor: grab;
+}
+
+.world-sim-map-svg:active {
+    cursor: grabbing;
+}
+
+.world-sim-map-toolbar {
+    position: absolute;
+    z-index: 2;
+    display: flex;
+    gap: 0px;
+}
+
+.world-sim-map-toolbar .menu_button {
+    min-height: 46px;
+    padding: 10px 14px;
+    border-radius: 12px;
+    font-size: 15px;
+    line-height: 1;
+}
+
+.world-sim-map-toolbar .menu_button i {
+    font-size: 18px;
+}
+
+.world-sim-map-toolbar .menu_button.menu_button_icon {
+    min-width: 46px;
+    width: 46px;
+    padding: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.world-sim-map-toolbar-tl .menu_button {
+    gap: 0px;
+}
+
+.world-sim-map-toolbar-tl {
+    top: 0px;
+    left: 0px;
+}
+
+.world-sim-map-toolbar-br {
+    right: 0px;
+    bottom: 0px;
+    flex-direction: column;
+}
+
+.world-sim-map-perf {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    z-index: 2;
+    padding: 3px 6px;
+    font-size: 11px;
+    line-height: 1;
+    color: color-mix(in srgb, var(--SmartThemeBodyColor) 88%, transparent);
+    pointer-events: none;
+    background-color: color-mix(in srgb, var(--black50a) 82%, transparent);
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 55%, transparent);
+    border-radius: 999px;
+    opacity: 0.72;
+    backdrop-filter: blur(4px);
+}
+
+/* Locations list overlay (top-right of the map) */
+.world-sim-locations-list {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 4px;
+    min-height: 0;
+    padding: 10px;
+    background-color: var(--black30a);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    font-size: 0.85em;
+    overflow-y: auto;
+    max-height: 280px;
+}
+
+.ws-loclist-head {
+    font-weight: bold;
+    opacity: 0.8;
+    padding-bottom: 2px;
+}
+
+.ws-loclist-empty {
+    opacity: 0.55;
+    font-style: italic;
+}
+
+.ws-loc-item {
+    padding: 5px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+    border: 1px solid transparent;
+}
+
+.ws-loc-item:hover {
+    background-color: var(--white10a);
+}
+
+.ws-loc-item.selected {
+    background-color: var(--white10a);
+    border-color: var(--SmartThemeQuoteColor);
+    cursor: default;
+}
+
+.ws-loc-item.ws-loc-just-initialized {
+    background-color: color-mix(in srgb, #50d278 16%, var(--white10a));
+    border-color: color-mix(in srgb, #50d278 70%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, #50d278 38%, transparent), 0 0 14px rgba(80, 210, 120, 0.26);
+    animation: ws-init-glow 1.2s ease-out 3;
+}
+
+.ws-loc-item.unplaced .ws-loc-item-name {
+    opacity: 0.55;
+    font-style: italic;
+}
+
+.ws-loc-item-name {
+    font-weight: 600;
+}
+
+.ws-loc-item-desc {
+    opacity: 0.65;
+    font-size: 0.92em;
+    margin-top: 2px;
+}
+
+.ws-loc-edit-name {
+    width: 100%;
+    margin-bottom: 4px;
+}
+
+.ws-loc-edit-desc {
+    width: 100%;
+    min-height: 48px;
+    resize: vertical;
+}
+
+@keyframes ws-init-glow {
+    0% { box-shadow: 0 0 0 2px rgba(80, 210, 120, 0.85), 0 0 10px 2px rgba(80, 210, 120, 0.4); }
+    60% { box-shadow: 0 0 0 2px rgba(80, 210, 120, 0.6), 0 0 10px 2px rgba(80, 210, 120, 0.2); }
+    100% { box-shadow: 0 0 0 2px rgba(80, 210, 120, 0.45), 0 0 0 0 transparent; }
+}
+
+/* SVG element styling */
+.ws-gridline {
+    stroke: color-mix(in srgb, var(--SmartThemeBodyColor) 15%, transparent);
+    stroke-width: 1px;
+    vector-effect: non-scaling-stroke;
+}
+
+.ws-axis {
+    stroke: color-mix(in srgb, var(--SmartThemeBodyColor) 32%, transparent);
+    stroke-width: 1.2px;
+    vector-effect: non-scaling-stroke;
+}
+
+.ws-axislabel {
+    fill: var(--SmartThemeBodyColor);
+    opacity: 0.45;
+    dominant-baseline: hanging;
+}
+
+.ws-loc {
+    fill: color-mix(in srgb, var(--SmartThemeQuoteColor) 14%, transparent);
+    stroke: color-mix(in srgb, var(--SmartThemeQuoteColor) 60%, transparent);
+    stroke-width: 1.5px;
+    vector-effect: non-scaling-stroke;
+    cursor: move;
+}
+
+.ws-loc.selected {
+    fill: color-mix(in srgb, var(--SmartThemeQuoteColor) 22%, transparent);
+    stroke-width: 2.5px;
+    filter: drop-shadow(0 0 12px color-mix(in srgb, var(--SmartThemeQuoteColor) 62%, transparent));
+}
+
+.ws-loc.ws-loc-just-initialized {
+    fill: color-mix(in srgb, #50d278 28%, transparent);
+    stroke: color-mix(in srgb, #50d278 85%, transparent);
+    stroke-width: 2.5px;
+    filter: drop-shadow(0 0 16px rgba(80, 210, 120, 0.72));
+}
+
+.ws-loc-label {
+    fill: var(--SmartThemeBodyColor);
+    text-anchor: middle;
+    opacity: 0.85;
+    pointer-events: none;
+}
+
+.ws-handle {
+    cursor: pointer;
+}
+
+.ws-handle.resize {
+    fill: var(--SmartThemeQuoteColor);
+    cursor: nwse-resize;
+}
+
+.ws-handle.delete circle {
+    fill: var(--SmartThemeCheckboxUncheckedColor, #d34b4b);
+}
+
+.ws-handle-x {
+    fill: #fff;
+    text-anchor: middle;
+    pointer-events: none;
+}
+
+.ws-pin {
+    cursor: grab;
+}
+
+.ws-pin:active {
+    cursor: grabbing;
+}
+
+.ws-pin.selected .ws-pin-ring {
+    fill: color-mix(in srgb, var(--SmartThemeQuoteColor) 78%, white 22%);
+    filter: drop-shadow(0 0 10px color-mix(in srgb, var(--SmartThemeQuoteColor) 60%, transparent));
+}
+
+.ws-pin.selected .ws-pin-glow {
+    fill: color-mix(in srgb, var(--SmartThemeQuoteColor) 20%, transparent);
+    filter: drop-shadow(0 0 12px color-mix(in srgb, var(--SmartThemeQuoteColor) 62%, transparent));
+}
+
+.ws-pin.selected {
+    filter: drop-shadow(0 0 12px color-mix(in srgb, var(--SmartThemeQuoteColor) 55%, transparent));
+}
+
+.ws-pin-ring {
+    fill: var(--SmartThemeQuoteColor);
+}
+
+.ws-pin-label {
+    fill: var(--SmartThemeBodyColor);
+    text-anchor: middle;
+    paint-order: stroke;
+    stroke: var(--black50a);
+    stroke-width: 3px;
+    vector-effect: non-scaling-stroke;
+}
+
+/* ---- History timeline ---- */
+
+.world-sim-history {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    height: 100%;
+    min-height: 0;
+}
+
+.world-sim-history-viewport {
+    position: relative;
+    min-height: 260px;
+    overflow: hidden;
+    overscroll-behavior: contain;
+    touch-action: none;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 70%, transparent);
+    cursor: grab;
+}
+
+.world-sim-history-viewport:active { cursor: grabbing; }
+
+.world-sim-history-scene {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform-origin: 0 0;
+    background-image: radial-gradient(circle, color-mix(in srgb, var(--SmartThemeBodyColor) 24%, transparent) 1.2px, transparent 1.4px);
+    background-position: 0 0;
+    background-size: 24px 24px;
+    will-change: transform;
+}
+
+.world-sim-history-scene.is-auto-panning {
+    transition: transform 320ms cubic-bezier(0.33, 1, 0.68, 1);
+}
+
+.world-sim-history-edges {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    overflow: visible;
+}
+
+.world-sim-history-edges path {
+    fill: none;
+    stroke: var(--SmartThemeBorderColor);
+    stroke-width: 2;
+    transition: opacity 140ms ease;
+}
+
+.world-sim-history-scene.is-exploring .world-sim-history-edges path {
+    opacity: 0.18;
+}
+
+.world-sim-history-node {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 10px 12px;
+    color: var(--SmartThemeBodyColor);
+    text-align: left;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 88%, var(--black30a));
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 14px;
+    cursor: pointer;
+    transition: opacity 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
+    user-select: none;
+}
+
+.world-sim-history-event-node {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    gap: 5px;
+}
+
+.world-sim-history-guided-marker {
+    position: absolute;
+    top: 7px;
+    right: 8px;
+    color: var(--SmartThemeQuoteColor);
+    font-size: 0.72em;
+    opacity: 0.8;
+}
+
+.world-sim-history-event-node.is-guided .world-sim-history-event-summary { padding-right: 14px; }
+
+.world-sim-history-event-node.is-initialize {
+    place-items: center;
+    font-weight: 600;
+    text-align: center;
+}
+
+.world-sim-history-event-node.has-participants {
+    grid-template-rows: 2.7em minmax(0, 4.05em);
+}
+
+.world-sim-history-event-summary {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: 0.9em;
+    line-height: 1.35em;
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+}
+
+.world-sim-history-event-node.has-participants .world-sim-history-event-summary { -webkit-line-clamp: 2; }
+.world-sim-history-event-summary.is-missing { color: var(--warning-color, #e7a53b); font-style: italic; }
+
+.world-sim-history-participants {
+    max-height: 4.05em;
+    overflow: hidden;
+    font-size: 0.82em;
+    line-height: 1.35em;
+}
+
+.world-sim-history-participant {
+    display: inline;
+    margin: 0;
+    padding: 0;
+    color: var(--SmartThemeQuoteColor);
+    font: inherit;
+    line-height: inherit;
+    white-space: nowrap;
+    background: none;
+    border: 0;
+    cursor: pointer;
+    text-decoration: underline;
+    text-decoration-color: transparent;
+    text-underline-offset: 2px;
+}
+
+.world-sim-history-participant:hover,
+.world-sim-history-participant:focus-visible { text-decoration-color: currentColor; }
+.world-sim-history-more { white-space: nowrap; }
+
+.world-sim-history-aggregate {
+    display: grid;
+    place-items: center;
+    padding: 0;
+    font-size: 1.55em;
+    font-weight: 700;
+    text-align: center;
+}
+
+.world-sim-history-aggregate.is-expanded {
+    visibility: hidden;
+}
+
+.world-sim-history-orbits {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.world-sim-history-orbit-node,
+.world-sim-history-hover-bridge,
+.world-sim-history-dropdown { pointer-events: auto; }
+
+.world-sim-history-hover-bridge {
+    position: absolute;
+    background: transparent;
+}
+
+.world-sim-history-scene.is-exploring .world-sim-history-base-node:not(.is-related),
+.world-sim-history-scene.is-exploring .world-sim-history-aggregate:not(.is-expanded) {
+    opacity: 0.18;
+}
+
+.world-sim-history-node.is-menu-open,
+.world-sim-history-node.is-jump-target {
+    border-color: var(--SmartThemeQuoteColor);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--SmartThemeQuoteColor) 28%, transparent);
+}
+
+.world-sim-history-dropdown {
+    position: absolute;
+    z-index: 10000;
+    display: grid;
+    grid-auto-rows: min-content;
+    gap: 5px;
+    box-sizing: border-box;
+    height: auto;
+    padding: 7px;
+    background: var(--SmartThemeBlurTintColor);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 10px;
+    box-shadow: 0 8px 26px var(--black50a);
+}
+
+.world-sim-history-dropdown .menu_button {
+    width: 100%;
+    min-width: 0;
+    min-height: 28px;
+    margin: 0;
+    white-space: nowrap;
+}
+
+.world-sim-history-event-guidance {
+    display: grid;
+    gap: 3px;
+    max-height: 110px;
+    padding: 7px 8px;
+    overflow: auto;
+    font-size: 0.82em;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    background: var(--black30a);
+    border-radius: 7px;
+}
+
+.world-sim-revision-dialog {
+    width: min(760px, calc(100dvw - 2em));
+    height: min(780px, calc(100dvh - 2em)) !important;
+}
+
+.world-sim-revision-dialog .popup-content {
+    display: flex;
+    min-height: 0;
+    padding: 0 12px 12px;
+}
+
+.world-sim-revision-popup {
+    display: grid;
+    grid-template-rows: auto minmax(140px, 1fr) auto auto;
+    gap: 14px;
+    width: 100%;
+    min-height: 0;
+}
+
+.world-sim-revision-popup-meta {
+    font-size: calc(var(--mainFontSize) * 0.84);
+    opacity: 0.72;
+}
+
+.world-sim-revision-changes {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 7px;
+    min-height: 0;
+}
+
+.world-sim-revision-changes h4 {
+    margin: 0;
+    font-size: calc(var(--mainFontSize) * 0.88);
+    opacity: 0.78;
+}
+
+.world-sim-revision-popup-diffs {
+    margin: 0;
+    padding: 12px;
+    overflow: auto;
+    white-space: pre-wrap;
+    color: var(--SmartThemeBodyColor);
+    font: calc(var(--mainFontSize) * 0.84) / 1.45 var(--monoFontFamily, monospace);
+    overflow-wrap: anywhere;
+    background: var(--black30a);
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 72%, transparent);
+    border-radius: 8px;
+}
+
+.world-sim-revision-guidance {
+    display: grid;
+    gap: 5px;
+}
+
+.world-sim-revision-guidance > span {
+    font-size: calc(var(--mainFontSize) * 0.84);
+    opacity: 0.72;
+}
+
+.world-sim-revision-guidance textarea {
+    min-height: 104px;
+    margin: 0;
+    resize: vertical;
+}
+
+.world-sim-revision-actions {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 12px;
+    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 72%, transparent);
+}
+
+.world-sim-branch-action {
+    min-width: 150px;
+    margin: 0;
+    justify-self: end;
+}
+
+@media (max-width: 700px) {
+    .world-sim-history-viewport { min-height: 55vh; }
+}
+
+.world-sim-tick {
+    background-color: var(--black30a);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+}
+
+.world-sim-tick.failed {
+    border-left: 4px solid var(--SmartThemeCheckboxUncheckedColor, #d34b4b);
+}
+
+.world-sim-tick.reverted {
+    opacity: 0.55;
+}
+
+.world-sim-tick-head {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    padding: 9px 12px;
+    cursor: pointer;
+}
+
+.world-sim-tick-head > .chevron {
+    opacity: 0.7;
+    transition: transform 0.15s ease;
+}
+
+.world-sim-tick.open .world-sim-tick-head > .chevron {
+    transform: rotate(90deg);
+}
+
+.world-sim-tick-title {
+    font-weight: 600;
+}
+
+.world-sim-tick-names {
+    margin-left: auto;
+    font-size: calc(var(--mainFontSize) * 0.82);
+    opacity: 0.7;
+}
+
+.world-sim-tick-body {
+    display: none;
+    flex-direction: column;
+    gap: 12px;
+    padding: 4px 12px 12px;
+}
+
+.world-sim-tick.open .world-sim-tick-body {
+    display: flex;
+}
+
+.world-sim-diff-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 14px;
+}
+
+.world-sim-diff-char {
+    display: grid;
+    gap: 8px;
+}
+
+.world-sim-diff-charhead {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    font-weight: 600;
+}
+
+.world-sim-diff-charhead img {
+    width: 22px;
+    height: 22px;
+    border-radius: var(--avatar-base-border-radius-round);
+    object-fit: cover;
+}
+
+.world-sim-diff-field > .world-sim-diff-label {
+    font-size: calc(var(--mainFontSize) * 0.78);
+    opacity: 0.7;
+}
+
+.world-sim-diff-pair {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    gap: 6px;
+    align-items: stretch;
+}
+
+.world-sim-diff-pair > .arrow {
+    align-self: center;
+    opacity: 0.6;
+}
+
+.world-sim-diff-box {
+    padding: 6px 8px;
+    font-size: calc(var(--mainFontSize) * 0.82);
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+}
+
+.world-sim-diff-box.before {
+    background-color: color-mix(in srgb, #d34b4b 22%, transparent);
+    border: 1px solid color-mix(in srgb, #d34b4b 45%, transparent);
+}
+
+.world-sim-diff-box.after {
+    background-color: color-mix(in srgb, #4bbf73 22%, transparent);
+    border: 1px solid color-mix(in srgb, #4bbf73 45%, transparent);
+}
+
+.world-sim-diff-box .micro {
+    display: block;
+    font-size: calc(var(--mainFontSize) * 0.68);
+    opacity: 0.7;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+}
+
+.world-sim-tick-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+}
+
+/* ---- Conversations tab ---- */
+
+.world-sim-conversations {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 4px 2px;
+}
+
+.world-sim-scene {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    background-color: var(--black30a);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+}
+
+.world-sim-scene-avatars {
+    display: flex;
+    flex-shrink: 0;
+}
+
+.world-sim-scene-avatars img {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    object-fit: cover;
+    border: 1px solid var(--SmartThemeBorderColor);
+    margin-left: -8px;
+}
+
+.world-sim-scene-avatars img:first-child {
+    margin-left: 0;
+}
+
+.world-sim-scene-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+}
+
+.world-sim-scene-title {
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.world-sim-scene-sub {
+    font-size: calc(var(--mainFontSize) * 0.82);
+    opacity: 0.7;
+}
+
+.world-sim-scene-actions {
+    display: flex;
+    gap: 6px;
+    flex-shrink: 0;
+}
+
+.world-sim-scene.committed {
+    border-left: 4px solid var(--SmartThemeQuoteColor, #6c9);
+}
+
+/* ---- Actions / Settings ---- */
+
+.world-sim-fast-forward {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.world-sim-run-guided,
+.world-sim-run-now {
+    flex: 1 1 auto;
+    justify-content: center;
+    min-width: 0;
+    margin: 0;
+    white-space: nowrap;
+}
+
+.world-sim-run-count {
+    display: flex;
+    flex: 0 0 auto;
+    gap: 6px;
+    align-items: center;
+    margin: 0;
+}
+
+.world-sim-run-count-label {
+    font-size: 0.85em;
+    opacity: 0.8;
+}
+
+.world-sim-run-count input {
+    width: 48px;
+    min-width: 48px;
+    margin: 0;
+    padding-inline: 5px;
+    text-align: center;
+    appearance: textfield;
+}
+
+.world-sim-guided-run {
+    display: grid;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: 14px;
+    width: 100%;
+    min-height: 0;
+}
+
+.world-sim-guided-action,
+.world-sim-guided-characters { display: grid; gap: 6px; }
+.world-sim-guided-parent,
+.world-sim-guided-character-help,
+.world-sim-guided-characters summary span { opacity: 0.72; }
+.world-sim-guided-dialog {
+    width: min(720px, calc(100dvw - 2em));
+    height: min(780px, calc(100dvh - 2em)) !important;
+}
+
+.world-sim-guided-dialog .popup-content {
+    display: flex;
+    min-height: 0;
+    padding: 0 12px 12px;
+}
+
+.world-sim-guided-action textarea {
+    min-height: 120px;
+    margin: 0;
+    resize: vertical;
+}
+
+.world-sim-guided-action,
+.world-sim-guided-characters {
+    padding: 12px;
+    background: var(--black30a);
+    border: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 72%, transparent);
+    border-radius: 8px;
+}
+
+.world-sim-guided-characters {
+    min-height: 0;
+    overflow: hidden;
+}
+
+.world-sim-guided-characters[open] {
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+}
+
+.world-sim-guided-characters summary { cursor: pointer; font-weight: 600; }
+.world-sim-guided-character-list {
+    display: grid;
+    gap: 6px;
+    max-height: 34vh;
+    padding-right: 4px;
+    overflow: auto;
+}
+.world-sim-guided-character {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(140px, 0.6fr);
+    gap: 10px;
+    align-items: center;
+}
+.world-sim-guided-character select { width: 100%; margin: 0; }
+.world-sim-guided-exact { margin-top: 8px; }
+.world-sim-guided-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    padding-top: 12px;
+    border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 72%, transparent);
+}
+
+.world-sim-guided-actions .menu_button {
+    min-width: 104px;
+    margin: 0;
+    justify-content: center;
+}
+
+.world-sim-guided-submit:not(:disabled),
+.world-sim-branch-action:not(:disabled) {
+    background-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 38%, var(--black50a));
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 70%, var(--SmartThemeBorderColor));
+}
+
+.world-sim-run-count input::-webkit-inner-spin-button,
+.world-sim-run-count input::-webkit-outer-spin-button {
+    margin: 0;
+    appearance: none;
+}
+
+.world-sim-settings {
+    display: grid;
+    gap: 8px;
+    width: min(100%, 360px);
+}
+
+.world-sim-setting-row {
+    display: flex;
+    gap: 12px;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 34px;
+}
+
+.world-sim-setting-label {
+    display: flex;
+    align-items: center;
+}
+
+.world-sim-setting-row > input {
+    flex: 0 0 72px;
+    width: 72px;
+    min-width: 72px;
+    margin: 0;
+    text-align: center;
+}
+
+/* ---- Bottom status bar ---- */
+
+.world-sim-statusbar {
+    grid-area: status;
+    display: grid;
+    grid-template-columns: 1.6fr 1fr 1.4fr;
+    gap: 10px;
+    align-items: center;
+    padding: 10px 16px;
+    background-color: color-mix(in srgb, var(--SmartThemeBlurTintColor) 86%, black);
+    border-top: 1px solid var(--SmartThemeBorderColor);
+}
+
+.world-sim-status-item {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    text-align: center;
+}
+
+.world-sim-status-run {
+    flex-direction: row;
+    gap: 8px;
+    align-items: center;
+    justify-content: flex-start;
+    text-align: left;
+}
+
+.world-sim-status-label {
+    font-size: calc(var(--mainFontSize) * 0.72);
+    opacity: 0.6;
+}
+
+.world-sim-status-value {
+    font-weight: 600;
+}
+
+.world-sim-status-text {
+    font-weight: 600;
+}
+
+.world-sim-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background-color: color-mix(in srgb, var(--SmartThemeBodyColor) 35%, transparent);
+}
+
+.world-sim-dot.running {
+    background-color: #4bbf73;
+    box-shadow: 0 0 6px #4bbf73;
+}
+
+.world-sim-empty {
+    padding: 16px;
+    opacity: 0.65;
+    text-align: center;
+}
+
+/* ---- Responsive collapse ---- */
+
+/* Mobile-only section tab bar — hidden on desktop. */
+.world-sim-mtabs {
+    display: none;
+}
+
+@media (max-width: 1100px) {
+    .world-sim-app {
+        grid-template-columns: 280px minmax(0, 1fr);
+        grid-template-areas:
+            "roster center"
+            "actions actions"
+            "status status";
+        grid-template-rows: minmax(0, 1fr) auto auto;
+    }
+
+    .world-sim-actions-pane {
+        flex-direction: row;
+        flex-wrap: wrap;
+        border-left: 0;
+        border-top: 1px solid color-mix(in srgb, var(--SmartThemeBorderColor) 70%, transparent);
+    }
+
+    .world-sim-fast-forward {
+        flex: 1;
+        min-width: 260px;
+    }
+}
+
+@media (max-width: 720px) {
+    /* Mobile drawer should cover the full viewport below the top bar. */
+    #world-sim-panel.world-sim-panel {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        height: calc(100dvh - var(--topBarBlockSize));
+        max-height: calc(100dvh - var(--topBarBlockSize));
+        overflow: hidden;
+    }
+
+    .world-sim-app {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        min-height: 0;
+    }
+
+    /* Mobile section tab bar */
+    .world-sim-mtabs {
+        display: flex;
+        flex: 0 0 auto;
+        position: sticky;
+        top: 0;
+        z-index: 3;
+        gap: 2px;
+        padding: 6px 8px 0;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scrollbar-width: none;
+        -webkit-overflow-scrolling: touch;
+        background-color: var(--SmartThemeBlurTintColor);
+        border-bottom: 1px solid var(--SmartThemeBorderColor);
+    }
+
+    .world-sim-mtabs::-webkit-scrollbar {
+        display: none;
+    }
+
+    .world-sim-mtab {
+        flex: 1 0 auto;
+        padding: 9px 8px;
+        font-size: calc(var(--mainFontSize) * 0.9);
+        white-space: nowrap;
+        cursor: pointer;
+        background: none;
+        border: 0;
+        border-bottom: 2px solid transparent;
+        color: inherit;
+        opacity: 0.6;
+    }
+
+    .world-sim-mtab.active {
+        opacity: 1;
+        border-bottom-color: var(--SmartThemeQuoteColor);
+    }
+
+    .world-sim-pane {
+        padding: 10px;
+    }
+
+    .world-sim-setup-actions {
+        width: 100%;
+        align-self: stretch;
+        align-items: stretch;
+    }
+
+    .world-sim-setup-actions .menu_button {
+        min-width: 0;
+    }
+
+    /* Only the active mobile tab's section is shown; status bar stays. */
+    .world-sim-roster-pane,
+    .world-sim-center-pane,
+    .world-sim-actions-pane {
+        display: none;
+    }
+
+    .world-sim-app[data-mtab="characters"] .world-sim-roster-pane {
+        display: flex;
+        flex: 1 1 auto;
+    }
+
+    .world-sim-app[data-mtab="map"] .world-sim-center-pane,
+    .world-sim-app[data-mtab="history"] .world-sim-center-pane,
+    .world-sim-app[data-mtab="conversations"] .world-sim-center-pane,
+    .world-sim-app[data-mtab="settings"] .world-sim-center-pane {
+        display: flex;
+        flex: 1 1 auto;
+    }
+
+    .world-sim-app[data-mtab="actions"] .world-sim-actions-pane {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        overflow-y: auto;
+        border-left: 0;
+    }
+
+    /* Map, History, Conversations & Settings are top-level mobile tabs, so hide the center sub-tab bar. */
+    .world-sim-tabs {
+        display: none;
+    }
+
+    .world-sim-tabpane,
+    .world-sim-tabpane.active {
+        display: none;
+        height: 100%;
+        min-height: 0;
+    }
+
+    .world-sim-app[data-mtab="map"] #world-sim-map-tab,
+    .world-sim-app[data-mtab="history"] #world-sim-history-tab,
+    .world-sim-app[data-mtab="conversations"] #world-sim-conversations-tab,
+    .world-sim-app[data-mtab="settings"] #world-sim-settings-tab {
+        display: block;
+    }
+
+    .world-sim-roster {
+        flex: 1 1 auto;
+        min-height: 0;
+        max-height: none;
+    }
+
+    .world-sim-tab-body {
+        flex: 1 1 auto;
+        min-height: 0;
+    }
+
+    .world-sim-statusbar {
+        position: static;
+        flex: 0 0 auto;
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .world-sim-confirm-dialog,
+    .world-sim-input-dialog,
+    .world-sim-guided-dialog,
+    .world-sim-revision-dialog {
+        width: calc(100dvw - 1em);
+        max-width: calc(100dvw - 1em);
+        padding-inline: 8px;
+    }
+
+    .world-sim-guided-dialog,
+    .world-sim-revision-dialog {
+        height: calc(100dvh - 1em) !important;
+        max-height: calc(100dvh - 1em);
+    }
+
+    .world-sim-confirm {
+        grid-template-columns: 40px minmax(0, 1fr);
+        gap: 10px;
+        padding-top: 16px;
+    }
+
+    .world-sim-confirm-icon {
+        width: 40px;
+        height: 40px;
+    }
+
+    .popup.world-sim-confirm-dialog .popup-controls,
+    .popup.world-sim-input-dialog .popup-controls {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .popup.world-sim-confirm-dialog .popup-controls .menu_button,
+    .popup.world-sim-input-dialog .popup-controls .menu_button {
+        min-width: 0;
+        width: 100%;
+    }
+
+    .world-sim-guided-dialog .popup-content,
+    .world-sim-revision-dialog .popup-content {
+        padding-inline: 4px;
+    }
+
+    .world-sim-guided-character {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 4px;
+    }
+
+    .world-sim-popup-hero {
+        padding-right: 34px;
+    }
+
+    .world-sim-revision-popup {
+        grid-template-rows: auto minmax(110px, 1fr) auto auto;
+    }
+
+    .world-sim-guided-actions .menu_button,
+    .world-sim-branch-action {
+        min-width: 0;
+        flex: 1 1 0;
+    }
+
+    .world-sim-summary-dialog {
+        width: calc(100dvw - 1em);
+        max-width: calc(100dvw - 1em);
+        height: calc(100dvh - 1em) !important;
+        max-height: calc(100dvh - 1em);
+        padding-inline: 8px;
+    }
+
+    .world-sim-summary-dialog .popup-content {
+        padding-inline: 4px;
+    }
+
+    .world-sim-summary-popup-head,
+    .world-sim-summary-popup-actions {
+        align-items: stretch;
+        flex-direction: column;
+    }
+
+    .world-sim-summary-popup-meta {
+        display: flex;
+        justify-content: space-between;
+        text-align: left;
+    }
+
+    .world-sim-summary-text {
+        min-height: 240px;
+    }
+
+    .world-sim-summary-regenerate.menu_button {
+        width: 100%;
+    }
+}
+
+.world-sim-history-scene-marker {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    font-size: 0.8em;
+    opacity: 0.7;
+    pointer-events: none;
+}
+
+/* History view controls, child badges, orbit arrows */
+.world-sim-history { position: relative; }
+
+.world-sim-history-toolbar {
+    position: absolute;
+    right: 8px;
+    bottom: 8px;
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.world-sim-history-toolbar .menu_button.menu_button_icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    margin: 0;
+    padding: 0;
+}
+
+.world-sim-history-child-badge,
+.world-sim-history-orbit-controls {
+    position: absolute;
+    pointer-events: auto;
+}
+
+.world-sim-history-child-badge {
+    padding: 1px 8px;
+    font: inherit;
+    font-size: 0.8em;
+    color: var(--SmartThemeBodyColor);
+    cursor: pointer;
+    background: var(--SmartThemeBlurTintColor);
+    border: 1px solid var(--SmartThemeQuoteColor);
+    border-radius: 999px;
+}
+
+.world-sim-history-child-badge:hover,
+.world-sim-history-child-badge:focus-visible {
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 30%, var(--SmartThemeBlurTintColor));
+}
+
+.world-sim-history-orbit-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+}
+
+.world-sim-history-orbit-controls .menu_button {
+    width: 32px;
+    min-width: 32px;
+    min-height: 28px;
+    margin: 0;
+    padding: 0;
+}
+
+.world-sim-history-node.is-jump-target { animation: world-sim-pulse 0.6s ease-in-out 2; }
+
+@keyframes world-sim-pulse {
+    50% { box-shadow: 0 0 0 8px color-mix(in srgb, var(--SmartThemeQuoteColor) 35%, transparent); }
+}
+
+/* ---- Experimental badge, Cast / All cards switch, readiness chips ---- */
+
+.world-sim-experimental-badge {
+    align-self: center;
+    margin-left: auto;
+    padding: 1px 8px;
+    font-size: 0.75em;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    opacity: 0.75;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 999px;
+}
+
+.world-sim-segmented {
+    display: inline-flex;
+    flex: 0 0 auto;
+    overflow: hidden;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+}
+
+.world-sim-seg {
+    padding: 4px 10px;
+    font: inherit;
+    font-size: 0.85em;
+    color: inherit;
+    cursor: pointer;
+    background: none;
+    border: 0;
+    opacity: 0.7;
+}
+
+.world-sim-seg + .world-sim-seg {
+    border-left: 1px solid var(--SmartThemeBorderColor);
+}
+
+.world-sim-seg[aria-pressed="true"] {
+    opacity: 1;
+    background: color-mix(in srgb, var(--SmartThemeQuoteColor) 25%, transparent);
+}
+
+.world-sim-ready-chip {
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    font-size: 0.72em;
+    white-space: nowrap;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 999px;
+    opacity: 0.8;
+}
+
+.world-sim-ready-chip[data-ready="ready"] {
+    color: #50d278;
+    border-color: color-mix(in srgb, #50d278 60%, transparent);
+    opacity: 1;
+}
+
+.world-sim-ready-chip[data-ready="needs-summary"],
+.world-sim-ready-chip[data-ready="needs-init"] {
+    color: #e0b04a;
+    border-color: color-mix(in srgb, #e0b04a 60%, transparent);
+    opacity: 1;
+}
+
+/* ---- Run stepper ---- */
+
+.world-sim-stepper {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    background-color: var(--black30a);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 8px;
+}
+
+.world-sim-stepper[hidden] { display: none; }
+
+.world-sim-stepper-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    padding: 0;
+    margin: 0;
+    font-size: 0.82em;
+    list-style: none;
+}
+
+.world-sim-stepper-steps li { opacity: 0.5; }
+.world-sim-stepper-steps li::before { content: "\25CB\00a0"; }
+.world-sim-stepper-steps li.is-done { opacity: 0.85; }
+.world-sim-stepper-steps li.is-done::before { content: "\2713\00a0"; color: #50d278; }
+.world-sim-stepper-steps li.is-active { font-weight: 700; opacity: 1; }
+.world-sim-stepper-steps li.is-active::before { content: "\25CF\00a0"; color: var(--SmartThemeQuoteColor); }
+.world-sim-stepper-steps li.is-trouble { color: #e0b04a; }
+.world-sim-stepper-steps li.is-trouble::before { content: "!\00a0"; color: #e0b04a; }
+
+.world-sim-stepper-detail {
+    margin: 0;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+}
+
+.world-sim-stepper-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.world-sim-chip {
+    display: inline-flex;
+    gap: 5px;
+    align-items: center;
+    padding: 2px 8px 2px 3px;
+    font-size: 0.85em;
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 999px;
+}
+
+.world-sim-chip img {
+    width: 20px;
+    height: 20px;
+    object-fit: cover;
+    border-radius: 50%;
+}
+
+.world-sim-chip-remove {
+    padding: 0 2px;
+    color: inherit;
+    cursor: pointer;
+    background: none;
+    border: 0;
+    opacity: 0.7;
+}
+
+.world-sim-chip-remove:hover,
+.world-sim-chip-remove:focus-visible { opacity: 1; }
+
+.world-sim-stepper-add select { width: 100%; }
+
+.world-sim-stepper-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.world-sim-stepper-actions .menu_button {
+    flex: 1 1 auto;
+    justify-content: center;
+    margin: 0;
+}
+
+/* ---- Map tab with collapsible locations list ---- */
+
+.world-sim-map-layout {
+    display: flex;
+    gap: 8px;
+    height: 100%;
+    min-height: 0;
+}
+
+.world-sim-map-layout .world-sim-map {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+}
+
+.world-sim-locations-panel {
+    display: flex;
+    flex: 0 0 240px;
+    flex-direction: column;
+    min-height: 0;
+    width: 240px;
+}
+
+.world-sim-locations-panel > summary {
+    padding: 4px 6px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.world-sim-locations-panel:not([open]) { flex-basis: auto; width: auto; }
+.world-sim-locations-panel .world-sim-locations-list { max-height: none; }
+
+#world-sim-status-action { margin: 0 0 0 8px; padding: 2px 10px; }
+#world-sim-status-action[hidden] { display: none; }
+
+.world-sim-input-dialog.is-large {
+    width: min(900px, calc(100dvw - 2em));
+    max-width: calc(100dvw - 2em);
+}
+
+.world-sim-input-dialog.is-large .popup-input {
+    min-height: 50dvh;
+    font-family: var(--monoFontFamily, monospace);
+    font-size: 0.85em;
+}
+
+.menu_button.world-sim-primary {
+    color: var(--SmartThemeBodyColor);
+    background-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 35%, transparent);
+    border-color: var(--SmartThemeQuoteColor);
+}
+
+.world-sim-map-empty {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    text-align: center;
+    background-color: color-mix(in srgb, var(--black50a) 70%, transparent);
+}
+
+.world-sim-map-empty[hidden] { display: none; }
+.world-sim-map-empty .world-sim-empty { display: flex; flex-direction: column; gap: 10px; align-items: center; }
+.world-sim-empty p { margin: 0 0 8px; }
+
+/* ---- History: Now marker, lane labels, event card ---- */
+
+.world-sim-history-lane-label {
+    position: absolute;
+    top: 0;
+    left: 6px;
+    z-index: 4;
+    display: flex;
+    gap: 5px;
+    align-items: center;
+    max-width: 140px;
+    padding: 2px 8px 2px 3px;
+    font-size: 0.8em;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--SmartThemeBlurTintColor) 88%, transparent);
+    border: 1px solid var(--SmartThemeBorderColor);
+    border-radius: 999px;
+    will-change: transform;
+}
+
+.world-sim-history-lane-label img {
+    width: 20px;
+    height: 20px;
+    object-fit: cover;
+    border-radius: 50%;
+}
+
+.world-sim-history-lane-label span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.world-sim-history-lane-label.is-selected {
+    border-color: var(--SmartThemeQuoteColor);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--SmartThemeQuoteColor) 30%, transparent);
+}
+
+.world-sim-history-node.is-now {
+    border-color: #50d278;
+    box-shadow: 0 0 0 2px color-mix(in srgb, #50d278 30%, transparent);
+}
+
+.world-sim-history-now-badge {
+    position: absolute;
+    top: -9px;
+    right: 8px;
+    padding: 0 8px;
+    font-size: 0.7em;
+    font-weight: 700;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+    color: #0b2a14;
+    background: #50d278;
+    border-radius: 999px;
+}
+
+.world-sim-history-node.is-lane-selected:not(.is-now) {
+    border-color: color-mix(in srgb, var(--SmartThemeQuoteColor) 70%, transparent);
+}
+
+.world-sim-history-card {
+    z-index: 6;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    cursor: default;
+}
+
+.world-sim-history-card-head {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+}
+
+.world-sim-history-card-head img {
+    width: 32px;
+    height: 32px;
+    object-fit: cover;
+    border-radius: 50%;
+}
+
+.world-sim-history-card-head > div {
+    display: flex;
+    flex-direction: column;
+}
+
+.world-sim-history-card-section {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.9em;
+    overflow-wrap: anywhere;
+}
+
+.world-sim-history-card-section > strong {
+    font-size: 0.8em;
+    opacity: 0.7;
+}
+
+.world-sim-history-card-changes {
+    max-height: 120px;
+    margin: 0;
+    overflow: auto;
+    font-size: 0.85em;
+    white-space: pre-wrap;
+}
+
+.world-sim-history-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.world-sim-history-card-actions .menu_button {
+    display: inline-flex;
+    flex: 1 1 140px;
+    gap: 6px;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    margin: 0;
+    white-space: normal;
+}
+
+@media (max-width: 720px) {
+    /* Locations list sits under the map on narrow screens (must follow desktop .world-sim-map-layout rules). */
+    .world-sim-map-layout {
+        flex-direction: column;
+    }
+
+    .world-sim-map-layout .world-sim-map {
+        flex: 1 1 60%;
+        min-height: 180px;
+    }
+
+    .world-sim-locations-panel {
+        flex: 0 0 auto;
+        width: 100%;
+        max-height: 40%;
+    }
+
+    .world-sim-locations-panel .world-sim-locations-list {
+        max-height: 100%;
+        overflow-y: auto;
+    }
+
+    .world-sim-history-lane-label { max-width: 96px; }
+    .world-sim-history-card-actions .menu_button { flex-basis: 100%; }
+}
